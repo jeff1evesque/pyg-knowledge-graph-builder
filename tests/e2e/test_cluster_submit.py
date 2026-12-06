@@ -208,13 +208,19 @@ def full_submission():
     construction meets a real filesystem.
 
     Built on the nightly's node layout, so the market options are trimmed
-    (#443) and that path runs on the cluster's executors too.
+    (#443) and that path runs on the cluster's executors too. Like the
+    nightly, it leaves the rate types out of the .pt. The staged fixtures
+    include the rates, which link to no other source, so the graph check at
+    the end of this file would find them sitting on their own.
     """
     import json
 
-    return _submit("full", pyg_config=json.dumps(
-        {"feature_config": {"class_identity_dim": 192}}
-    ))
+    from test_pipeline_smoke import RATE_NODE_TYPES
+
+    return _submit("full", pyg_config=json.dumps({
+        "feature_config": {"class_identity_dim": 192},
+        "exclude_node_types": list(RATE_NODE_TYPES),
+    }))
 
 
 @requires_cluster
