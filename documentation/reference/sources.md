@@ -459,6 +459,16 @@ URI's rows from its newest day, as for any source; see
 A day whose tables hold the rates lists `rates` in its
 [day marker](tables.md#the-day-marker)'s `sources`.
 
+**A day's tables hold rates dated after the day.** The newest file holds every
+row upstream has stored for the year so far, so a day's tables carry
+observations dated after it. APOR is published ahead: on 2026-12-06 its 2026
+file already held the week of 2026-12-07. A rebuilt past day reads the file as
+it is at the rebuild, so it holds every row up to then. Anything reading a day as
+of that day, such as a model trained on it, keeps only the observations whose
+period is on or before the day. Per feed, it should also keep only what had been
+published by then. Only FDIC's `releaseDate` and NCUA's `asOf` say when a rate
+came out.
+
 #### Not in the `.pt`
 
 The scheduled run leaves all 17 rate types out of the `.pt` with
