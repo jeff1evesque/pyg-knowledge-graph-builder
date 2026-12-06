@@ -383,6 +383,48 @@ def test_a_yearly_prefix_with_nothing_old_enough_skips_the_day(schedule):
     assert s.recorded("launcher") == ""
 
 
+# The scheduled run's seven rate feeds, the years each folder holds here, and the year
+# a day in 2026 reads. FHFA and NCUA have no 2026 file yet. The prime rate has a 2027
+# file, as when an old day is built again in the new year.
+RATE_FEEDS = (
+    ("bucket/raw/source=fed/feed=prime_rate/", (2024, 2025, 2026, 2027), 2026),
+    ("bucket/raw/source=fed/feed=consumer_credit_terms/", (2024, 2025, 2026), 2026),
+    ("bucket/raw/source=fdic/feed=national_rates/", (2024, 2025, 2026), 2026),
+    ("bucket/raw/source=fhfa/feed=nmdb_rate/", (2024, 2025), 2025),
+    ("bucket/raw/source=cfpb/feed=apor_fixed/", (2024, 2025, 2026), 2026),
+    ("bucket/raw/source=cfpb/feed=apor_adjustable/", (2024, 2025, 2026), 2026),
+    ("bucket/raw/source=ncua/feed=rates/", (2024, 2025), 2025),
+)
+
+
+def test_each_rate_feed_reads_its_newest_year_not_after_the_day(schedule):
+    """env.sh adds the seven rate feeds to its yearly prefixes. A feed whose newest file
+    is from an earlier year, as NCUA's is, is still there, so the day builds. The
+    _last_modified.txt beside FHFA's year files is never read."""
+    s = schedule()
+    s.add_sources("2026-09-30")
+    prefixes = ",".join(f"s3a://{feed}" for feed, _, _ in RATE_FEEDS)
+    with (s.sd / "env.sh").open("a") as fh:
+        fh.write(f'export PYG_YEARLY_SOURCE_PREFIXES="$PYG_YEARLY_SOURCE_PREFIXES,{prefixes}"\n')
+    for feed, years, _ in RATE_FEEDS:
+        for year in years:
+            s.put(f"{feed}{year}.snappy.parquet")
+    s.put("bucket/raw/source=fhfa/feed=nmdb_rate/_last_modified.txt")
+
+    r = s.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "missing" not in s.log()
+    sources = s.recorded("launcher-sources")
+    for feed, _, read in RATE_FEEDS:
+        assert f"s3a://{feed}{read}.snappy.parquet" in sources
+        assert sources.count(feed) == 1
+        assert f"yearly: s3a://{feed} -> {read}.snappy.parquet" in s.log()
+    # The yearly feed env.sh named before is still read.
+    assert "s3a://bucket/raw/source=b/feed=x/2025.snappy.parquet" in sources
+    assert "2027" not in sources
+    assert "_last_modified" not in sources + s.recorded("stage")
+
+
 SNAPSHOT = "bucket/raw/source=c/feed=snap/"
 
 
