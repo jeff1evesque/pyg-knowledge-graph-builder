@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from rdflib.namespace import OWL, RDFS
 
-from spark_jobs.sources import bls, market, noaa, sec
+from spark_jobs.sources import bls, market, noaa, rates, sec
 from spark_jobs.sources.spec import RELATION_CATEGORIES, SourceSpec
 from spark_jobs.utils.namespaces import (
     GEOSPARQL,
@@ -32,7 +32,9 @@ from spark_jobs.utils.namespaces import (
 # previous source's in the lists the edge encoding config records, so a new
 # source goes at the end. The order places no ontology-source slot; see
 # rdf_utils.ONTOLOGY_NAMESPACE_INDICES.
-REGISTERED: Tuple[SourceSpec, ...] = (bls.SPEC, sec.SPEC, market.SPEC, noaa.SPEC)
+REGISTERED: Tuple[SourceSpec, ...] = (
+    bls.SPEC, sec.SPEC, market.SPEC, noaa.SPEC, rates.SPEC,
+)
 
 # Namespaces no single source owns, after every source's own: GeoSPARQL, which
 # any source may reuse, the pipeline's unified and temporal vocabularies, the
