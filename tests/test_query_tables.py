@@ -23,12 +23,18 @@ about what must NOT reach them:
     history instead, on the same terms as ``splits/``
   * ``minute_quotes/`` comes from the minute feed, one row per stock per
     minute, sorted by ticker, and a day with no files gets no partition
+  * the rate feeds reach every table, read from their committed fixtures,
+    while the scheduled run's exclusion list keeps every rate type out of the
+    ``.pt`` (#481)
 
 Tier 4: real Spark, small frames, no cluster.
 """
+import json
 import os
 import re
 from datetime import date, datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,15 +49,22 @@ from spark_jobs.enrichment.temporal_unifier import (
     UNIFIED_MONTH_TYPE,
 )
 from spark_jobs.graph.config import JobConfig
+from spark_jobs.graph.loading import load_source_triples
 from spark_jobs.graph.tables import market_coverage, table_path, write_query_tables
 from split_feed import feed_client, month_object
 from spark_jobs.pyg_builder.naming import RDF_TYPE
+from spark_jobs.pyg_builder.node_mapper import NodeMapper
+from spark_jobs.sources.rates import SPEC as RATES_SPEC
 from spark_jobs.utils.rdf_utils import (
     BLS_ENRICHMENT,
     CPI,
+    FDIC_RATES,
+    IDENTIFIER_BASE,
     MARKET_ENRICHMENT,
     MARKET_QUOTES,
+    NCUA_RATES,
     NOAA_ENRICHMENT,
+    RATES_COMMON,
     SEC_COMPANYFACTS,
     SEC_FILINGS,
     WEATHER,
@@ -1466,3 +1479,254 @@ def test_pyg_config_allows_it_in_the_tables_as_in_the_graph(spark, tmp_path):
         for row in spark.read.parquet(paths["edge_types"]).collect()
     }
     assert "unknown_links" in relations
+
+
+# ======================================================================
+# The rate feeds: in every table, and out of the .pt (#481)
+# ======================================================================
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RATE_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "e2e" / "turtle_parquet" / "rates"
+RUN_ENV_EXAMPLE = REPO_ROOT / "bin" / "profiles" / "run-env.example.sh"
+RATES_DAY = "2026-12-04"
+
+RATE_PERCENT = str(RATES_COMMON.ratePercent)
+# The dates the feeds state as literals. None of them is the date a rate is
+# for: that is in the URI of the period the observation links to.
+RATE_DATE_PREDICATES = (
+    str(RATES_COMMON.firstStored),  # the day upstream stored the row
+    str(FDIC_RATES.releaseDate),
+    str(NCUA_RATES.asOf),
+)
+# Each period link: its relation in edges/, the type of the period it points
+# at, and the shape of the date at the end of that period's URI.
+RATE_PERIOD_LINKS = {
+    str(RATES_COMMON.forDay): (
+        "rates_common_forDay", "rates_common_Day", r"\d{4}-\d{2}-\d{2}",
+    ),
+    str(RATES_COMMON.forMonth): (
+        "rates_common_forMonth", "rates_common_Month", r"\d{4}-\d{2}",
+    ),
+    str(RATES_COMMON.forQuarter): (
+        "rates_common_forQuarter", "rates_common_Quarter", r"\d{4}-Q[1-4]",
+    ),
+}
+# One observation type per feed: the seven feeds.
+RATE_OBSERVATION_TYPES = {
+    "fed_rates_PrimeRateObservation",
+    "fed_rates_ConsumerCreditRateObservation",
+    "fdic_rates_NationalRateObservation",
+    "nmdb_RateObservation",
+    "apor_FixedRateObservation",
+    "apor_AdjustableRateObservation",
+    "ncua_rates_RateObservation",
+}
+
+
+def _scheduled_exclusions():
+    """The node types the scheduled run leaves out of its .pt: the example
+    env's PYG_EXCLUDE_NODE_TYPES, split on commas the way the notebook splits
+    it."""
+    found = re.search(
+        r"^#? *export PYG_EXCLUDE_NODE_TYPES=(\S+)$",
+        RUN_ENV_EXAMPLE.read_text(),
+        re.MULTILINE,
+    )
+    assert found, f"{RUN_ENV_EXAMPLE.name} sets no PYG_EXCLUDE_NODE_TYPES"
+    return [name.strip() for name in found.group(1).split(",") if name.strip()]
+
+
+@pytest.fixture(scope="module")
+def rate_run(spark, tmp_path_factory):
+    """The seven rate fixtures read by the run's own loader, and the tables
+    written from them under the scheduled run's exclusion list.
+
+    The tables get the loaded triples rather than a run's enriched frame.
+    tests/e2e/test_query_tables_e2e.py runs the whole pipeline over every
+    fixture, the rates among them.
+    """
+    tmp_path = tmp_path_factory.mktemp("rate-tables")
+    config = _config(
+        tmp_path,
+        source_paths=str(RATE_FIXTURES),
+        turtle_column="triples",
+        time_period=RATES_DAY[:7],
+        source_data_day=RATES_DAY,
+        pyg_config=json.dumps({"exclude_node_types": _scheduled_exclusions()}),
+    )
+    loaded, _count, _stats = load_source_triples(spark, config)
+    frame = loaded.select("subject", "predicate", "object")
+    paths = write_query_tables(spark, frame, config)
+    return SimpleNamespace(
+        config=config,
+        frame=frame,
+        triples=[(row.subject, row.predicate, row.object) for row in frame.collect()],
+        tables={
+            table: [row.asDict() for row in spark.read.parquet(path).collect()]
+            for table, path in paths.items()
+            if table != "graph"
+        },
+        graph=paths["graph"],
+    )
+
+
+def _rate_ids(rate_run):
+    """uri -> (node_type, node_id), from nodes/."""
+    return {
+        row["uri"]: (row["node_type"], row["node_id"])
+        for row in rate_run.tables["nodes"]
+    }
+
+
+def _rate_facts(rate_run):
+    return {
+        (row["uri"], row["predicate"]): row for row in rate_run.tables["facts"]
+    }
+
+
+def test_every_typed_rate_entity_is_in_nodes_under_a_rates_type(rate_run):
+    """Named from the rates spec's namespaces, so no type reads unknown_ and
+    none is another source's."""
+    typed = {
+        subject for subject, predicate, _obj in rate_run.triples
+        if predicate == RDF_TYPE
+    }
+    assert set(_rate_ids(rate_run)) == typed
+
+    node_types = {row["node_type"] for row in rate_run.tables["nodes"]}
+    prefixes = tuple(f"{prefix}_" for _ns, prefix in RATES_SPEC.namespaces)
+    assert RATE_OBSERVATION_TYPES <= node_types
+    assert all(node_type.startswith(prefixes) for node_type in node_types), (
+        sorted(node_types)
+    )
+
+
+def test_every_rate_is_in_facts_as_a_number(rate_run):
+    """The rate itself, on every observation of all seven feeds."""
+    facts = _rate_facts(rate_run)
+    rates = [
+        (subject, value) for subject, predicate, value in rate_run.triples
+        if predicate == RATE_PERCENT
+    ]
+    assert rates, "the fixtures carry no rate"
+    for subject, value in rates:
+        row = facts[(subject, RATE_PERCENT)]
+        assert row["value"] == value
+        assert row["is_numeric"] is True
+        assert row["predicate_name"] == "rates_common_ratePercent"
+    assert {
+        facts[(subject, RATE_PERCENT)]["node_type"] for subject, _value in rates
+    } == RATE_OBSERVATION_TYPES
+
+
+def test_the_rate_feeds_dates_are_in_facts_as_written(rate_run):
+    """FDIC's release date, NCUA's as-of date, and the day upstream stored
+    each row. Dates, so not numbers."""
+    facts = _rate_facts(rate_run)
+    dated = [
+        (subject, predicate, value)
+        for subject, predicate, value in rate_run.triples
+        if predicate in RATE_DATE_PREDICATES
+    ]
+    assert {predicate for _s, predicate, _v in dated} == set(RATE_DATE_PREDICATES)
+    for subject, predicate, value in dated:
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", value), value
+        row = facts[(subject, predicate)]
+        assert row["value"] == value
+        assert row["is_numeric"] is False
+
+
+def test_the_date_a_rate_is_for_is_the_uri_of_its_period(rate_run):
+    """No literal says which day, month or quarter a rate is for. The
+    observation links to a period node and the period's URI ends in the date,
+    so a reader gets it from edges/ joined to nodes/, and facts/ holds none
+    of it. firstStored is no substitute: it is the day upstream stored the
+    row, the same day on every row of the backfill.
+    """
+    ids = _rate_ids(rate_run)
+    edges = {
+        (row["src_type"], row["src_id"], row["relation"],
+         row["dst_type"], row["dst_id"])
+        for row in rate_run.tables["edges"]
+    }
+    links = [
+        (subject, predicate, period)
+        for subject, predicate, period in rate_run.triples
+        if predicate in RATE_PERIOD_LINKS
+    ]
+    assert {predicate for _s, predicate, _p in links} == set(RATE_PERIOD_LINKS)
+
+    for subject, predicate, period in links:
+        relation, period_type, date_shape = RATE_PERIOD_LINKS[predicate]
+        assert ids[period][0] == period_type
+        assert (*ids[subject], relation, *ids[period]) in edges
+        assert re.fullmatch(date_shape, period.rsplit("/", 1)[-1]), period
+
+    periods = {period for _s, _p, period in links}
+    assert not [
+        row for row in rate_run.tables["facts"] if row["value"] in periods
+    ]
+
+
+def test_the_labelled_rate_nodes_are_in_entities(rate_run):
+    """Products, mortgage markets, loan types and loan purposes carry a label.
+    An observation carries only numbers, dates and links, so it is in nodes/
+    and facts/ and not in entities/."""
+    labelled = {
+        subject for subject, predicate, _obj in rate_run.triples
+        if predicate == RDFS_LABEL
+    }
+    text = {row["uri"]: row["text"] for row in rate_run.tables["entities"]}
+
+    assert set(text) == labelled
+    prime_rate = f"{IDENTIFIER_BASE}rates/common/product/prime_rate"
+    assert text[prime_rate] == "rdfs_label: Prime rate"
+
+
+def test_the_store_holds_the_rate_triples(rate_run):
+    """Every rate and every period link, so a query over the store reaches
+    the rates as one over the tables does."""
+    import pyoxigraph
+
+    store = pyoxigraph.Store.read_only(rate_run.graph)
+    held = {
+        (str(quad.subject.value), str(quad.predicate.value),
+         str(quad.object.value))
+        for quad in store.quads_for_pattern(None, None, None)
+    }
+    wanted = {
+        triple for triple in rate_run.triples
+        if triple[1] == RATE_PERCENT or triple[1] in RATE_PERIOD_LINKS
+    }
+    assert wanted
+    assert wanted <= held
+
+
+def test_the_scheduled_runs_exclusions_keep_every_rate_type_out_of_the_pt(
+    spark, rate_run
+):
+    """The .pt's nodes come from the node mapper, built with the run's
+    pyg_config (constructor.py). The scheduled run's list names every rate
+    type, so none reaches the .pt. The tables build their own node table
+    without the list, which is why nodes/ holds every rate type all the same.
+
+    Regenerated fixtures carrying a type upstream has added fail here, rather
+    than as a new class in a nightly's .pt.
+    """
+    rate_types = {row["node_type"] for row in rate_run.tables["nodes"]}
+    missing = rate_types - set(_scheduled_exclusions())
+    assert not missing, (
+        f"PYG_EXCLUDE_NODE_TYPES in {RUN_ENV_EXAMPLE.name} leaves out "
+        f"{sorted(missing)}"
+    )
+
+    # A type the list does not name, so the mapper has something to keep.
+    control = spark.createDataFrame(
+        [(INDEX_A, RDF_TYPE, CPI_INDEX)],
+        "subject string, predicate string, object string",
+    )
+    _node_ids, counts = NodeMapper(
+        spark, rate_run.config.pyg_config
+    ).build_node_id_table(rate_run.frame.unionByName(control))
+
+    assert counts == {"cpi_Index": 1}
