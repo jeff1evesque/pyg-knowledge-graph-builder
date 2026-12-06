@@ -10,11 +10,11 @@ they answer, and [Using the tables with an LLM](llm.md) shows retrieval.
 
 They are not the `.pt`. A run's `hetero_data_<variant>.pt` is a PyTorch
 Geometric graph for training a graph neural network, built over every source
-except NOAA weather and the SEC filings' XBRL facts and their concepts: numbers
-without names, in a 42 GB pickle that is deleted with its run after 21 days. The
-tables cover every source, weather and XBRL facts included, and take a
-company's numbers from the SEC company facts history rather than from its daily
-snapshot.
+except NOAA weather, the interest rates, and the SEC filings' XBRL facts and
+their concepts: numbers without names, in a 42 GB pickle that is deleted with its
+run after 21 days. The tables cover every source, weather, rates and XBRL facts
+included, and take a company's numbers from the SEC company facts history rather
+than from its daily snapshot.
 [The tables and the `.pt`](#the-tables-and-the-pt) lists every difference.
 
 They are written by the enriching leg of a run
@@ -107,7 +107,7 @@ following as the contract:
 | `tables_started` | when the run began writing the day's tables, in UTC, as `YYYY-MM-DDTHH:MM:SSZ`. Present only when the run recorded it |
 | `tables_finished` | when the run had written the last of them, in the same form and on the same terms. A run writes the tables before it builds its `.pt`, so both come before the `.pt`'s [`build_timestamp`](outputs.md#which-date-is-which), and both come before `published` |
 | `published` | when the upload that finished the day started, in UTC, as `YYYY-MM-DDTHH:MM:SSZ`. It is not when the tables were written, which is `tables_finished`. The day became readable later, once that upload was checked and the marker went up |
-| `sources` | the name of every source whose data the day's tables hold, sorted. It has each source the run read, which for the four-source run is `bls`, `market`, `noaa` and `sec`, and `sec-companyfacts` beside `sec` when the run read the [SEC company facts snapshot](sources.md#sec-company-facts). It has `stock-split` when the day has a [`splits/`](#splits) partition, `sec-companyfacts` when it has a [`companyfacts/`](#companyfacts) partition, and `minute-quotes` when it has a [`minute_quotes/`](#minute_quotes) partition, even an empty one. None of these feeds is a source of the graph, but their rows are in the tables. A feed read into a table of its own later is listed the same way, by its name |
+| `sources` | the name of every source whose data the day's tables hold, sorted. It has each source the run read, which for a run of all five is `bls`, `market`, `noaa`, `rates` and `sec`, and `sec-companyfacts` beside `sec` when the run read the [SEC company facts snapshot](sources.md#sec-company-facts). `rates` is one name for all seven [rate feeds](sources.md#interest-rates). It has `stock-split` when the day has a [`splits/`](#splits) partition, `sec-companyfacts` when it has a [`companyfacts/`](#companyfacts) partition, and `minute-quotes` when it has a [`minute_quotes/`](#minute_quotes) partition, even an empty one. None of these feeds is a source of the graph, but their rows are in the tables. A feed read into a table of its own later is listed the same way, by its name |
 | `market_coverage` | how complete the day's market data was: `snapshots`, how many the day has, and `stocks` and `stocks_with_options`, the stocks and the stocks with an option quoted in the thinnest of them. Counts, not a verdict: a partial day publishes like any other, and this is where it shows. Present only when the run read a market source and recorded its coverage. The run's [`graph_schema.json`](outputs.md#what-the-graph-is-made-of) has every snapshot's counts |
 | written | once and last, after every table of the day; never rewritten |
 
@@ -522,11 +522,13 @@ is here, so the sections above describe the tables alone.
   94.9 GB for the run.
 - **Coverage.** A run's `.pt`, and its `node_index/`, hold only the node types
   the run builds the `.pt` over, and the scheduled run leaves out NOAA weather,
-  the SEC filings' XBRL facts and the concepts they measure, which only the
-  facts link to. The tables ignore that setting and cover
+  the interest rates, the SEC filings' XBRL facts and the concepts they measure,
+  which only the facts link to. The tables ignore that setting and cover
   every source. NOAA is 0.05% of the nodes on 2026-09-09, shares nothing between
   days and has no edge to market, so it earns little in a graph neural network
-  and still answers state-by-month questions in a table.
+  and still answers state-by-month questions in a table. The rates' 17 node
+  types would not fit in the `.pt`'s class list, which is nearly full; see
+  [Interest rates](sources.md#interest-rates).
 - **A company's numbers.** The `.pt` takes them from the SEC company facts
   snapshot dated the day before its data day, as `companyfacts_CompanyFact`
   nodes: every company's latest numbers, every day. The tables take them from
