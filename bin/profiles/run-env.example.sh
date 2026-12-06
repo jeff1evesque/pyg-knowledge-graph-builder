@@ -63,9 +63,9 @@ export PYG_TIME_PERIOD=YYYY-MM
 # export PYG_MINUTE_QUOTES_PREFIX=PREFIX
 
 # Node types left out of the .pt. The query tables keep them. The scheduled run leaves
-# out NOAA weather, the filings feed's XBRL facts and the concepts they measure; see
-# running-a-job.md.
-# export PYG_EXCLUDE_NODE_TYPES=cap_Area,cap_Geocode,cap_Info,weather_WeatherAlert,filings_XbrlFact,filings_XbrlDimension,sec_codes_XbrlConcept
+# out NOAA weather, the filings feed's XBRL facts and the concepts they measure, and
+# every rate feed type, so the rates go to the query tables only; see running-a-job.md.
+# export PYG_EXCLUDE_NODE_TYPES=cap_Area,cap_Geocode,cap_Info,weather_WeatherAlert,filings_XbrlFact,filings_XbrlDimension,sec_codes_XbrlConcept,fed_rates_PrimeRateObservation,fed_rates_ConsumerCreditRateObservation,fed_rates_AccountGroup,fdic_rates_NationalRateObservation,nmdb_RateObservation,nmdb_Market,nmdb_LoanType,nmdb_LoanPurpose,apor_FixedRateObservation,apor_AdjustableRateObservation,apor_InputSurvey,ncua_rates_RateObservation,ncua_rates_InstitutionType,rates_common_Month,rates_common_Day,rates_common_Quarter,rates_common_Product
 
 # --------------------------------------------------------------------------- #
 # Reading a staged local mirror instead of object storage
@@ -175,6 +175,8 @@ export PYG_TIME_PERIOD=YYYY-MM
 # not after the data day's, and logs which: a feed can stay on last year's file well
 # into the new year.
 # export PYG_YEARLY_SOURCE_PREFIXES="s3a://BUCKET/PREFIX/feed=A/,s3a://BUCKET/PREFIX/feed=B/"
+# The scheduled run also reads the seven rate feeds, for the query tables only:
+# export PYG_YEARLY_SOURCE_PREFIXES="${PYG_YEARLY_SOURCE_PREFIXES:+$PYG_YEARLY_SOURCE_PREFIXES,}s3a://BUCKET/raw/source=fed/feed=prime_rate/,s3a://BUCKET/raw/source=fed/feed=consumer_credit_terms/,s3a://BUCKET/raw/source=fdic/feed=national_rates/,s3a://BUCKET/raw/source=fhfa/feed=nmdb_rate/,s3a://BUCKET/raw/source=cfpb/feed=apor_fixed/,s3a://BUCKET/raw/source=cfpb/feed=apor_adjustable/,s3a://BUCKET/raw/source=ncua/feed=rates/"
 # Prefixes that hold one year=YYYY/month=MM/DD.* snapshot per day. Each run reads the
 # newest day before the data day and at most the look-back before it, and logs which.
 # The data day's own snapshot is written after its market closed, and a day whose

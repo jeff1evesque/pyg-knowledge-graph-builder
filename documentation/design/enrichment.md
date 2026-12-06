@@ -179,7 +179,7 @@ Discovers and creates relationships across different data source families:
 
 > **Note:** temporal alignment is **not** part of cross-source linking. It runs earlier, as its own enrichment phase (`TemporalUnifier`), and its output is merged before this stage runs. Cross-source linking previously duplicated it with a matcher anchored only at the end of the URI, so anything merely *ending* with a month name (e.g. `...PercentChange_..._2025_September`) was asserted to **be** that month via `owl:sameAs`. That step has been removed; the example below is what `TemporalUnifier` produces correctly.
 
-**Temporal Alignment** (enrichment phase 2, `TemporalUnifier`) — unifies temporal entities across all sources
+**Temporal Alignment** (enrichment phase 2, `TemporalUnifier`) — unifies temporal entities across every source that declares date predicates or a period collector: BLS, SEC, market and NOAA. The interest rates declare neither, so their periods stay their own
 ```turtle
 # Before: each source has its own temporal entities
 cpi:November, ppi:November, jolts:November, sec:November, market:November

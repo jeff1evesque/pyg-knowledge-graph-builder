@@ -207,7 +207,7 @@ Three `build_metadata` fields answer three different questions, and a consumer a
 - **`sources_in_graph`** (1.4) — the sources that **reached this `.pt`**. Derived from the node types actually built: each type's `source_type_uri` is matched against the registered vocabularies, longest prefix first.
 - **`excluded_node_types`** (1.4) — the node types the run was **told to leave out**. Always present, `[]` when there were none. `pipeline_config.exclude_node_types` is the same list echoed from the job's config, but only when the job was given one, so an absent key there means either "nothing was excluded" or "this build predates the setting".
 
-From 1.6 both lists may name a **feed** beside its source. A run that read the [SEC company facts snapshot](sources.md#sec-company-facts) lists `sec-companyfacts` after `sec` in `sources`, and a graph holding `companyfacts_CompanyFact` nodes lists it in `sources_in_graph`. A graph with SEC issuers but no facts lists `sec` alone. A feed's name is never a source's, so a reader matching names against the four sources has to allow for it.
+From 1.6 both lists may name a **feed** beside its source. A run that read the [SEC company facts snapshot](sources.md#sec-company-facts) lists `sec-companyfacts` after `sec` in `sources`, and a graph holding `companyfacts_CompanyFact` nodes lists it in `sources_in_graph`. A graph with SEC issuers but no facts lists `sec` alone. A feed's name is never a source's, so a reader matching names against the five sources has to allow for it.
 
 The shared vocabularies — `temporal`, `unified`, GeoSPARQL, OWL, RDFS — belong to no source, so the four `temporal_Source*` types name none. A graph holding nothing else reports `[]` rather than crediting whichever source was read.
 
@@ -446,7 +446,7 @@ Frozen snapshot of the ontology structure at build time. Contains the class hier
 
 Skipping costs less than the count suggests: a predicate used on one class carries real signal about that class, while one used on 22 says little that `class_identity` does not already encode about the node itself.
 
-**Measured coverage** over the full committed fixture set (all four sources, both loaders — 169 data predicates after enrichment):
+**Measured coverage** over the committed fixtures of BLS, SEC, market and NOAA (both loaders — 169 data predicates after enrichment):
 
 | | Covered | Gap | Why the gap |
 |---|---|---|---|

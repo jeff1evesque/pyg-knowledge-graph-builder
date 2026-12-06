@@ -25,7 +25,10 @@ from spark_jobs import sources
 from spark_jobs.pyg_builder import feature_extractor, feature_trim
 from spark_jobs.pyg_builder.feature_extractor import FeatureExtractor, VectorLayout
 from spark_jobs.pyg_builder.feature_trim import trims_for
-from spark_jobs.pyg_builder.edge_feature_extractor import EdgeVectorLayout
+from spark_jobs.pyg_builder.edge_feature_extractor import (
+    EdgeFeatureExtractor,
+    EdgeVectorLayout,
+)
 from spark_jobs.pyg_builder.metadata_writer import (
     CHECKSUMS_FILE,
     LATEST_ALIAS_FILES,
@@ -42,7 +45,8 @@ from spark_jobs.pyg_builder.metadata_writer import (
     write_metadata_to_local,
     write_metadata_to_s3,
 )
-from spark_jobs.sources.spec import SourceSpec
+from spark_jobs.sources import rates
+from spark_jobs.sources.spec import RELATION_CATEGORIES, SourceSpec
 from spark_jobs.utils.namespaces import (
     CPI,
     MARKET_QUOTES,
@@ -1451,6 +1455,34 @@ def test_the_registered_sources_do_not_change_the_digest():
     today = _digest_of(_node_encoding_config())
     assert _digest_of(_node_encoding_config((*sources.REGISTERED, toy))) == today
     assert _digest_of(_node_encoding_config(without_sec)) == today
+
+
+def test_registering_the_rate_feeds_does_not_change_the_digest():
+    """The rates spec adds seven namespaces and no relation fragments (#481).
+
+    None of the seven is among the 26 frozen slots, and the node half records
+    the rule that places any other namespace, not where each one lands. The
+    edge half records each category's relation fragments, the one part of it
+    built from the registry. So the pt models trained before rates were
+    registered still load.
+    """
+    assert rates.SPEC in sources.REGISTERED
+    without_rates = tuple(s for s in sources.REGISTERED if s is not rates.SPEC)
+
+    node = _node_encoding_config()
+    frozen = {
+        namespace
+        for namespace, _index
+        in node["node_features"]["ontology_source"]["frozen_indices"]
+    }
+    assert not frozen & {namespace for namespace, _prefix in rates.SPEC.namespaces}
+    assert _digest_of(_node_encoding_config(without_rates)) == _digest_of(node)
+
+    edge = EdgeFeatureExtractor(None, {}).get_encoding_config()
+    assert edge["edge_features"]["classification_fragments"] == {
+        category: list(sources.relation_fragments(category, without_rates))
+        for category in RELATION_CATEGORIES
+    }
 
 
 # The nightly's layout: the one the trimmed list was measured on (#443).

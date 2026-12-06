@@ -1,9 +1,10 @@
 # Data Sources
 
-The pipeline ingests RDF from four sources: BLS economic series, SEC filings,
-intraday market snapshots, and NOAA weather alerts. One mapper is written per
-published table, and the chart below is all 101 of them — hover a bar
-for the category behind it.
+The pipeline ingests RDF from five sources: BLS economic series, SEC filings,
+intraday market snapshots, NOAA weather alerts, and interest rates. One mapper
+is written per published table, and the chart below is all 101 of them for the
+first four sources — hover a bar for the category behind it. The rates are
+seven feeds, described under [Interest rates](#interest-rates).
 
 <div>
 <svg viewBox="0 0 780 296" xmlns="http://www.w3.org/2000/svg" role="img"
@@ -47,7 +48,7 @@ for the category behind it.
     .grp:hover .frame { stroke: #3aa76d; }
   </style>
 
-  <text class="cap" x="12" y="22">MAPPERS PER SOURCE &#183; 100 TOTAL</text>
+  <text class="cap" x="12" y="22">MAPPERS PER SOURCE &#183; 101 TOTAL</text>
 
   <g class="grp">
     <rect class="frame" x="12" y="44" width="548" height="240" rx="8"/>
@@ -242,7 +243,8 @@ no RDF, is one of the eight. It is read on its own instead, for the
 `OptionSnapshot` with every field a direct property, covering ~500+ tickers with
 full options chains (~500K+ symbols per snapshot) at ~39 snapshots a day on
 20-minute intervals during market hours. **NOAA** is US weather alerts in CAP
-format.
+format. **Rates** is seven interest rate feeds from five publishers, which the
+scheduled run reads into the query tables only.
 
 Stock splits are read as well, but not as a source. The split feed is plain
 Parquet, read directly into the [`splits/`](tables.md#splits) query table the way
@@ -349,12 +351,146 @@ The issuers it names stay, as they are the filings feed's own.
 A day whose tables have a `companyfacts/` partition lists `sec-companyfacts` in
 its [day marker](tables.md#the-day-marker)'s `sources`.
 
+### Interest rates
+
+Seven interest rate feeds from five publishers make up one source, `rates`.
+Upstream started them on 2026-12-03, with their history backfilled. Each feed is
+one Parquet file per year, `<year>.snappy.parquet`:
+
+| Feed | Path | Period | Files | Rows in the newest file |
+|---|---|---|---|---|
+| Federal Reserve prime rate | `raw/source=fed/feed=prime_rate/` | day | 1955 to 2026 | 239 |
+| Federal Reserve G.19 consumer credit terms | `raw/source=fed/feed=consumer_credit_terms/` | month | 1972 to 2026 | 15 |
+| FDIC national rates | `raw/source=fdic/feed=national_rates/` | month | 2021 to 2026 | 121 |
+| FHFA national mortgage rates (NMDB) | `raw/source=fhfa/feed=nmdb_rate/` | month | 1998 to 2025 | 324 |
+| CFPB average prime offer rates (APOR), fixed | `raw/source=cfpb/feed=apor_fixed/` | week, per loan term | 2017 to 2026 | 2,450 |
+| CFPB APOR, adjustable | `raw/source=cfpb/feed=apor_adjustable/` | week, per loan term | 2017 to 2026 | 2,450 |
+| NCUA credit union and bank rates | `raw/source=ncua/feed=rates/` | quarter | 2008 to 2025 | 92 |
+
+The rows were counted on 2026-12-06. FHFA and NCUA have no 2026 file yet, so
+their newest file is 2025's.
+
+Each row's Turtle is one observation, with the nodes it links to typed beside
+it. An NCUA row is two observations, a credit union's rate and a bank's. The
+prime rate on 2026-01-02:
+
+```turtle
+@prefix fed: <https://jefflevesque.com/ontology/fed/rates/> .
+@prefix rates: <https://jefflevesque.com/ontology/rates/common/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<https://jefflevesque.com/id/fed/rates/prime_rate/RIFSPBLP_N.B/2026-01-02> a fed:PrimeRateObservation ;
+    fed:seriesCode "RIFSPBLP_N.B"^^xsd:string ;
+    rates:firstStored "2026-12-03"^^xsd:date ;
+    rates:forDay <https://jefflevesque.com/id/rates/common/day/2026-01-02> ;
+    rates:forProduct <https://jefflevesque.com/id/rates/common/product/prime_rate> ;
+    rates:ratePercent 6.75 .
+
+<https://jefflevesque.com/id/rates/common/day/2026-01-02> a rates:Day .
+
+<https://jefflevesque.com/id/rates/common/product/prime_rate> a rates:Product ;
+    rdfs:label "Prime rate"@en .
+```
+
+Every observation has its rate in `ratePercent`, and the day upstream first
+stored it in `firstStored`: 2026-12-03 for the backfilled history. It links to
+its period, a `Day`, `Month` or `Quarter` under `id/rates/common/`, whose URI
+ends in its date: `day/2026-01-02`, `month/2026-11`, `quarter/2025-Q1`. An APOR
+week is dated by the day it starts. The Federal Reserve's, FDIC's and NCUA's
+observations also link to a `Product` there, such as `product/prime_rate`. Each
+publisher adds a little of its own:
+
+- A Federal Reserve observation has a series code, `seriesCode`. A credit card
+  rate also links to an `AccountGroup`: all credit card accounts, or the
+  accounts assessed interest.
+- An FDIC observation has the day the rate was released, `releaseDate`, and four
+  more numbers: `nationalRateCap`, `nationalRatePlus75bps`, `treasuryYield` and
+  `treasuryYieldCapAdjusted`.
+- An FHFA observation links to a `Market` instead of a product, and the market
+  links to its `LoanType` and `LoanPurpose`. Its `ratePercent` is averaged over
+  loans, and its `rateByAmount` is weighted by loan amount.
+- An APOR observation has its loan term in years, `termYears`, from 1 to 50, and
+  links to its `InputSurvey`. Only the 15- and 30-year fixed terms link to a
+  product.
+- An NCUA observation links to its `InstitutionType`, `bank` or `credit_union`,
+  and has an `asOf` date.
+
+The terms are under six vocabularies, which give these node types:
+
+| Namespace | Node types |
+|---|---|
+| `ontology/rates/common/`, all five publishers | `rates_common_Day`, `rates_common_Month`, `rates_common_Quarter`, `rates_common_Product` |
+| `ontology/fed/rates/` | `fed_rates_PrimeRateObservation`, `fed_rates_ConsumerCreditRateObservation`, `fed_rates_AccountGroup` |
+| `ontology/fdic/rates/` | `fdic_rates_NationalRateObservation` |
+| `ontology/fhfa/nmdb/` | `nmdb_RateObservation`, `nmdb_Market`, `nmdb_LoanType`, `nmdb_LoanPurpose` |
+| `ontology/cfpb/apor/` | `apor_FixedRateObservation`, `apor_AdjustableRateObservation`, `apor_InputSurvey` |
+| `ontology/ncua/rates/` | `ncua_rates_RateObservation`, `ncua_rates_InstitutionType` |
+
+The spec, `spark_jobs/sources/rates.py`, registers all six, and
+`ontology/rates/enrichment/` as its enrichment namespace, where nothing is
+minted yet. It has no date predicates, no period collector, no linker and no
+cross-source steps, so the pipeline adds no links to a rate.
+
+#### In the query tables
+
+A rate lands in the tables as any other node does, with no table code of its
+own. Observations, periods, products and the rest are rows in `nodes/`. An
+observation's values, its rate and dates among them, are rows in `facts/`, under
+names such as `rates_common_ratePercent`, `rates_common_firstStored`,
+`fdic_rates_releaseDate` and `ncua_rates_asOf`. Its links are rows in `edges/`,
+such as `rates_common_forDay` and `rates_common_forProduct`. The nodes with a
+label are in `entities/`: the Federal Reserve's products and account groups, and
+FHFA's markets, loan types and loan purposes. All of their triples are in
+`graph/`.
+
+**A rate's date is its period.** The temporal unifier reads only a source's date
+predicates and period collector, and the rates spec has neither. So a rate is not
+on the period spine: its period node is not linked to the unified day, month and
+year nodes the other sources share, and `firstStored`, `releaseDate` and `asOf`
+are plain values in `facts/`. To date an observation, follow its edge to its
+period and read the date at the end of the period's `uri`.
+
+**Every day holds each feed's newest file again.** A run reads the whole file,
+so every day's tables repeat all of its rows, as they repeat BLS's. A day with
+no new rates still builds, from the same files. A query across days takes each
+URI's rows from its newest day, as for any source; see
+[Written every day, deduplicated on read](tables.md#written-every-day-deduplicated-on-read).
+A day whose tables hold the rates lists `rates` in its
+[day marker](tables.md#the-day-marker)'s `sources`.
+
+**A day's tables hold rates dated after the day.** The newest file holds every
+row upstream has stored for the year so far, so a day's tables carry
+observations dated after it. APOR is published ahead: on 2026-12-06 its 2026
+file already held the week of 2026-12-07. A rebuilt past day reads the file as
+it is at the rebuild, so it holds every row up to then. Anything reading a day as
+of that day, such as a model trained on it, keeps only the observations whose
+period is on or before the day. Per feed, it should also keep only what had been
+published by then. Only FDIC's `releaseDate` and NCUA's `asOf` say when a rate
+came out.
+
+#### Not in the `.pt`
+
+The scheduled run leaves all 17 rate types out of the `.pt` with
+[`PYG_EXCLUDE_NODE_TYPES`](../operations/running-a-job.md#node-types-kept-out-of-the-pt),
+as it does weather. The `.pt`'s node vector has room for 192 classes, and the
+`.pt` for 2026-12-04 used 182, so the 17 would not fit: the build would stop at
+its class check. Widening the class list moves every class to a new position,
+and the models trained on the `.pt` would have to start over. A left-out type
+takes no room, because only the kept nodes' types get a place in the list, and
+its values stay out of the normalization.
+
+The source's namespaces take hashed ontology-source slots and bring no relation
+fragments, so registering it leaves `contract_digest` unchanged. A run that read
+the feeds lists `rates` in its `sources`, and a `.pt` without the rate types
+leaves it out of `sources_in_graph`; see [Outputs](outputs.md).
+
 ## Registering a source
 
 Each source is declared once, as a `SourceSpec` in its own module under
-`spark_jobs/sources/` (`bls.py`, `sec.py`, `market.py`, `noaa.py`), and listed in
-`REGISTERED` in `spark_jobs/sources/__init__.py`. Registration order is table
-order: each source's namespaces follow the previous source's in
+`spark_jobs/sources/` (`bls.py`, `sec.py`, `market.py`, `noaa.py`, `rates.py`),
+and listed in `REGISTERED` in `spark_jobs/sources/__init__.py`. Registration
+order is table order: each source's namespaces follow the previous source's in
 `NAMESPACE_PREFIXES`, and its relation fragments follow the previous source's in
 the lists the edge encoding config records, so a new source goes at the end.
 
@@ -403,7 +539,7 @@ over every pair.
 | `measurement_types` | No | Source classes that cross-source linking also types as their `class_mappings` target |
 | `feeds` | No | Feeds named on their own beside the source, each by a name, a path segment and its namespaces. A run's `sources` names a feed when a path holds its segment, and `sources_in_graph` when a node type sits under one of its namespaces. SEC's is `sec-companyfacts` |
 
-The four registered sources set no `source_format`, because the e2e fixtures hold
+The five registered sources set no `source_format`, because the e2e fixtures hold
 market, NOAA and SEC in both formats. A function field imports what it runs inside
 its own body. `rdf_utils.py` imports the registry, so a Spark import at the top of
 a spec module would reach every module that imports `rdf_utils.py`.
@@ -414,7 +550,10 @@ A run picks its sources by the paths it is given. There is no `--sources` flag.
 Each path in `--source_paths` must belong to exactly one registered source:
 
 1. **By fragment.** A path holding a source's fragment is that source's:
-   `source=bls`, `source=sec`, `quotes` for market, `/noaa/` for NOAA.
+   `source=bls`, `source=sec`, `quotes` for market, `/noaa/` for NOAA, and
+   `source=fed/`, `source=fdic/`, `source=fhfa/`, `source=cfpb/` or
+   `source=ncua/` for the rates. The rates' trailing slash keeps a longer
+   partition name that starts with `source=fed` from matching.
 2. **By name.** When no fragment matches, a folder or file named after a source
    does, such as `turtle_parquet/bls/cpi` or `ntriples/sec.nt`. Whole names only:
    a bucket called `secure-data` is not SEC.

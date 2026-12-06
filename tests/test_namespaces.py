@@ -33,6 +33,7 @@ from spark_jobs.utils.rdf_utils import (
     MARKET_ENRICHMENT,
     MARKET_QUOTES,
     NOAA_ENRICHMENT,
+    RATES_ENRICHMENT,
     SEC_CODES,
     SEC_COMPANYFACTS,
     SEC_ENRICHMENT,
@@ -61,6 +62,7 @@ MINTED = {
     "SEC_ENRICHMENT": str(SEC_ENRICHMENT),
     "NOAA_ENRICHMENT": str(NOAA_ENRICHMENT),
     "MARKET_ENRICHMENT": str(MARKET_ENRICHMENT),
+    "RATES_ENRICHMENT": str(RATES_ENRICHMENT),
     "UNIFIED": str(UNIFIED),
     "SOURCE_TEMPORAL": str(SOURCE_TEMPORAL),
     "SEC_CODES": str(SEC_CODES),
@@ -87,6 +89,14 @@ PUBLISHER_DOMAINS = tuple(
         "weather.gov",
         "financial-data.org",
         "oasis-open.org",
+        # The rate feeds' publishers: the Federal Reserve, FDIC, FHFA, CFPB
+        # and NCUA. CFPB publishes under both of its domains.
+        "federalreserve.gov",
+        "fdic.gov",
+        "fhfa.gov",
+        "consumerfinance.gov",
+        "cfpb.gov",
+        "ncua.gov",
         os.environ.get("MARKET_PUBLISHER_DOMAIN", "").strip(),
     )
     if d
@@ -401,6 +411,46 @@ def test_the_companyfacts_vocabulary_nests_under_sec_beside_filings():
     for a in sec:
         for b in sec:
             assert a == b or not b.startswith(a), f"{a!r} is a prefix of {b!r}"
+
+
+def test_the_rate_vocabularies_and_rates_enrichment_nest_in_no_other_namespace():
+    """The rate feeds' six vocabularies and rates' own enrichment namespace
+    (#481).
+
+    rates/enrichment/ sits beside rates/common/, not inside it, as
+    sec/enrichment/ sits beside sec/filings/. No rate namespace holds another
+    registered namespace or sits inside one, so their place in the table
+    cannot shadow anything, and none shares a prefix with another entry.
+    """
+    from spark_jobs.sources import rates
+
+    owned = [namespace for namespace, _prefix in rates.SPEC.namespaces]
+    enrichment = rates.SPEC.enrichment_namespace
+    assert set(owned) & set(SOURCE_VOCABULARIES) == {
+        f"{SOURCE_BASE}{group}"
+        for group in (
+            "rates/common/", "fed/rates/", "fdic/rates/",
+            "fhfa/nmdb/", "cfpb/apor/", "ncua/rates/",
+        )
+    }
+    assert enrichment == f"{ONTOLOGY_BASE}rates/enrichment/"
+    assert enrichment in ENRICHMENT_NAMESPACES
+    assert enrichment not in SOURCE_VOCABULARIES
+
+    prefix_of = dict(NAMESPACE_PREFIXES)
+    for namespace in owned:
+        for other, prefix in NAMESPACE_PREFIXES:
+            if other == namespace:
+                continue
+            assert not other.startswith(namespace), (
+                f"{namespace!r} is a prefix of {other!r}"
+            )
+            assert not namespace.startswith(other), (
+                f"{other!r} is a prefix of {namespace!r}"
+            )
+            assert prefix != prefix_of[namespace], (
+                f"{namespace!r} and {other!r} share the prefix {prefix!r}"
+            )
 
 
 def test_every_minted_namespace_is_registered_except_provenance():

@@ -110,6 +110,21 @@ GEOSPARQL = Namespace("http://www.opengis.net/ont/geosparql#")
 ATOM = Namespace("http://www.w3.org/2005/Atom/")
 
 # ============================================
+# Interest-rate namespaces
+# ============================================
+# Seven feeds from five publishers: the Federal Reserve's prime rate and G.19
+# consumer credit terms, FDIC's national rates, FHFA's national mortgage rates,
+# CFPB's APOR (fixed and adjustable) and NCUA's credit union and bank rates.
+# All five share one vocabulary for periods and products (Month, Day, Quarter,
+# Product, ratePercent, forMonth, ...), and each has its own for the rest.
+RATES_COMMON = Namespace(f"{SOURCE_BASE}rates/common/")
+FED_RATES = Namespace(f"{SOURCE_BASE}fed/rates/")
+FDIC_RATES = Namespace(f"{SOURCE_BASE}fdic/rates/")
+NMDB = Namespace(f"{SOURCE_BASE}fhfa/nmdb/")
+APOR = Namespace(f"{SOURCE_BASE}cfpb/apor/")
+NCUA_RATES = Namespace(f"{SOURCE_BASE}ncua/rates/")
+
+# ============================================
 # SOURCE IDENTIFIERS — individuals the upstream mappers mint
 # ============================================
 # The namespaces above name classes and properties. These name the things
@@ -196,6 +211,9 @@ BLS_ENRICHMENT = Namespace(f"{ONTOLOGY_BASE}bls/enrichment/")
 SEC_ENRICHMENT = Namespace(f"{ONTOLOGY_BASE}sec/enrichment/")
 NOAA_ENRICHMENT = Namespace(f"{ONTOLOGY_BASE}noaa/enrichment/")
 MARKET_ENRICHMENT = Namespace(f"{ONTOLOGY_BASE}market/enrichment/")
+# The rate feeds have no linker, so nothing is minted here yet. A spec needs an
+# enrichment namespace of its own all the same.
+RATES_ENRICHMENT = Namespace(f"{ONTOLOGY_BASE}rates/enrichment/")
 UNIFIED = Namespace(f"{ONTOLOGY_BASE}unified/")
 
 # Types for the SOURCE-side temporal entities (cpi:February, eci:2024, ...).
