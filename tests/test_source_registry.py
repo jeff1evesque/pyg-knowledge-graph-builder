@@ -20,12 +20,15 @@ from spark_jobs.sources.spec import RELATION_CATEGORIES, SourceSpec
 from spark_jobs.utils import namespaces, rdf_utils
 from spark_jobs.utils.namespaces import (
     ALERT,
+    APOR,
     BLS_COMMON,
     BLS_ENRICHMENT,
     CAP,
     CPI,
     ECI,
     EMPSIT,
+    FDIC_RATES,
+    FED_RATES,
     GEOSPARQL,
     IDENTIFIER_BASE,
     JOLTS,
@@ -33,9 +36,13 @@ from spark_jobs.utils.namespaces import (
     MARKET_ENRICHMENT,
     MARKET_QUOTES,
     METRO,
+    NCUA_RATES,
+    NMDB,
     NOAA_ENRICHMENT,
     ONTOLOGY_BASE,
     PPI,
+    RATES_COMMON,
+    RATES_ENRICHMENT,
     REALER,
     SEC_CODES,
     SEC_COMMON,
@@ -78,6 +85,13 @@ TODAYS_NAMESPACE_PREFIXES = [
     (str(WEATHER), "weather"),
     (str(ALERT), "alert"),
     (str(NOAA_ENRICHMENT), "noaa_enrichment"),
+    (str(RATES_COMMON), "rates_common"),
+    (str(FED_RATES), "fed_rates"),
+    (str(FDIC_RATES), "fdic_rates"),
+    (str(NMDB), "nmdb"),
+    (str(APOR), "apor"),
+    (str(NCUA_RATES), "ncua_rates"),
+    (str(RATES_ENRICHMENT), "rates_enrichment"),
     (str(GEOSPARQL), "geosparql"),
     (str(UNIFIED), "unified"),
     (str(SOURCE_TEMPORAL), "temporal"),
@@ -86,13 +100,26 @@ TODAYS_NAMESPACE_PREFIXES = [
     (str(RDFS), "rdfs"),
 ]
 
+# The rate feeds' seven namespaces (#481), in table order.
+RATES_NAMESPACES = [
+    str(RATES_COMMON), str(FED_RATES), str(FDIC_RATES), str(NMDB), str(APOR),
+    str(NCUA_RATES), str(RATES_ENRICHMENT),
+]
+
+# The namespaces registered after the 26, in table order: the companyfacts
+# vocabulary (#434), the rate feeds' seven, and the SEC codes, which no source
+# owns and so follow every source's.
+TODAYS_HASHED_NAMESPACES = [
+    str(SEC_COMPANYFACTS), *RATES_NAMESPACES, str(SEC_CODES),
+]
+
 # The 26 vocabularies that hold a frozen ontology-source slot, in the order
-# those slots were assigned: today's table without the companyfacts
-# vocabulary (#434) and the SEC codes, both registered after them.
+# those slots were assigned: today's table without the namespaces registered
+# after them.
 TODAYS_SLOTTED_NAMESPACES = [
     (namespace, prefix)
     for namespace, prefix in TODAYS_NAMESPACE_PREFIXES
-    if namespace not in (str(SEC_COMPANYFACTS), str(SEC_CODES))
+    if namespace not in TODAYS_HASHED_NAMESPACES
 ]
 
 # PROPERTY_MAPPINGS and CLASS_MAPPINGS as ontology_mapper.py wrote them out.
@@ -227,12 +254,10 @@ def test_the_ontology_source_slots_are_todays():
     ]
 
 
-def test_only_the_companyfacts_vocabulary_and_the_sec_codes_are_hashed_today():
-    """The two namespaces registered after the 26: companyfacts (#434) and the
-    SEC codes."""
-    assert rdf_utils.hashed_ontology_namespaces() == [
-        str(SEC_COMPANYFACTS), str(SEC_CODES),
-    ]
+def test_only_the_namespaces_registered_after_the_26_are_hashed_today():
+    """The companyfacts vocabulary (#434), the rate feeds' seven (#481) and the
+    SEC codes, in table order."""
+    assert rdf_utils.hashed_ontology_namespaces() == TODAYS_HASHED_NAMESPACES
 
 
 @pytest.mark.parametrize("where", ["first", "last"])
@@ -240,8 +265,8 @@ def test_registering_a_source_moves_none_of_the_26_slots(where):
     """Slots used to be positions. A source registered first would have moved
     all 26, and one registered last the shared namespaces, which follow
     every source's. Registered anywhere, it now moves none, and its own
-    namespace is the only one hashed. What it hashes to takes Spark;
-    test_feature_extractor pins it."""
+    namespace is the only one it adds to those hashed. What it hashes to
+    takes Spark; test_feature_extractor pins it."""
     toy = _toy("toy")
     specs = (
         (toy, *sources.REGISTERED) if where == "first"
@@ -250,7 +275,7 @@ def test_registering_a_source_moves_none_of_the_26_slots(where):
     table = sources.namespace_prefixes(specs)
 
     assert set(rdf_utils.hashed_ontology_namespaces(table)) == {
-        str(SEC_COMPANYFACTS), str(SEC_CODES), f"{ONTOLOGY_BASE}toy/",
+        *TODAYS_HASHED_NAMESPACES, f"{ONTOLOGY_BASE}toy/",
     }
 
     # Registering the toy moves positions in the table. It moves no slot,
@@ -267,6 +292,33 @@ def test_registering_a_source_moves_none_of_the_26_slots(where):
     )
 
 
+def test_registering_rates_moves_none_of_the_26_slots():
+    """Rates is registered last, so its seven namespaces go just ahead of the
+    shared ones and push them seven places down the table. When a slot was a
+    position, that would have moved five of the 26. Now none moves, and the
+    hashed list gains the seven rate namespaces and nothing else."""
+    without_rates = tuple(spec for spec in sources.REGISTERED if spec.name != "rates")
+    before = [ns for ns, _prefix in sources.namespace_prefixes(without_rates)]
+    now = [ns for ns, _prefix in sources.namespace_prefixes()]
+    shared = [str(GEOSPARQL), str(UNIFIED), str(SOURCE_TEMPORAL), str(OWL), str(RDFS)]
+    assert [now.index(ns) - before.index(ns) for ns in shared] == [7] * 5
+
+    slots = dict(rdf_utils.ONTOLOGY_NAMESPACE_INDICES)
+    assert slots == {
+        namespace: slot
+        for slot, (namespace, _prefix) in enumerate(TODAYS_SLOTTED_NAMESPACES)
+    }
+    assert [slots[ns] for ns in shared] == [21, 22, 23, 24, 25]
+
+    hashed_before = rdf_utils.hashed_ontology_namespaces(
+        sources.namespace_prefixes(without_rates)
+    )
+    hashed_now = rdf_utils.hashed_ontology_namespaces()
+    assert hashed_before == [str(SEC_COMPANYFACTS), str(SEC_CODES)]
+    assert [ns for ns in hashed_now if ns not in hashed_before] == RATES_NAMESPACES
+    assert [ns for ns in hashed_now if ns in hashed_before] == hashed_before
+
+
 def test_the_source_vocabularies_are_todays():
     """Compared as a set: nothing reads this tuple in order."""
     built = sources.source_vocabularies()
@@ -277,6 +329,7 @@ def test_the_source_vocabularies_are_todays():
             CPI, PPI, ECI, EMPSIT, JOLTS, LAUS, METRO, REALER, WKYENG, XIMPIM,
             BLS_COMMON, SEC_COMMON, SEC_FILINGS, SEC_COMPANYFACTS,
             MARKET_QUOTES, WEATHER, CAP,
+            RATES_COMMON, FED_RATES, FDIC_RATES, NMDB, APOR, NCUA_RATES,
         )
     }
     assert rdf_utils.SOURCE_VOCABULARIES == built
@@ -289,7 +342,7 @@ def test_the_enrichment_namespaces_are_todays():
     assert len(built) == len(set(built))
     assert set(built) == {
         str(BLS_ENRICHMENT), str(SEC_ENRICHMENT),
-        str(MARKET_ENRICHMENT), str(NOAA_ENRICHMENT),
+        str(MARKET_ENRICHMENT), str(NOAA_ENRICHMENT), str(RATES_ENRICHMENT),
     }
     assert rdf_utils.ENRICHMENT_NAMESPACES == built
 
@@ -361,6 +414,7 @@ def test_the_date_predicates_are_todays():
     )
     assert _spec("market").date_predicates == (str(MARKET_QUOTES.captureTime),)
     assert _spec("bls").date_predicates == ()
+    assert _spec("rates").date_predicates == ()
 
 
 def test_the_path_fragments_are_todays():
@@ -369,6 +423,10 @@ def test_the_path_fragments_are_todays():
         "sec": ("source=sec",),
         "market": ("quotes",),
         "noaa": ("/noaa/",),
+        "rates": (
+            "source=fed/", "source=fdic/", "source=fhfa/", "source=cfpb/",
+            "source=ncua/",
+        ),
     }
 
 
@@ -376,7 +434,7 @@ def test_the_log_labels_are_todays():
     """bin/profiles/extra-checks.example.sh reads "Market enrichment produced"
     out of the driver log, and the linker loop builds that line from the label."""
     assert [spec.label for spec in sources.REGISTERED] == [
-        "BLS", "SEC", "Market", "NOAA",
+        "BLS", "SEC", "Market", "NOAA", "Rates",
     ]
 
 
@@ -397,9 +455,15 @@ def test_the_cross_source_declarations_are_todays():
         "sec": {str(SEC_FILINGS), str(SEC_COMPANYFACTS)},
         "market": {str(MARKET_QUOTES)},
         "noaa": {str(ALERT), str(CAP), str(WEATHER)},
+        "rates": {
+            str(namespace)
+            for namespace in (
+                RATES_COMMON, FED_RATES, FDIC_RATES, NMDB, APOR, NCUA_RATES,
+            )
+        },
     }
     assert {spec.name: spec.sector_keywords for spec in sources.REGISTERED} == {
-        "bls": True, "sec": False, "market": True, "noaa": True,
+        "bls": True, "sec": False, "market": True, "noaa": True, "rates": False,
     }
     assert _spec("bls").measurement_types == (
         str(CPI.Index),
@@ -409,6 +473,7 @@ def test_the_cross_source_declarations_are_todays():
         str(JOLTS.QuitsRate),
         str(LAUS.UnemploymentRate),
     )
+    assert _spec("rates").measurement_types == ()
     assert [
         (spec.name, title, needs)
         for spec in sources.REGISTERED
@@ -441,7 +506,9 @@ def test_every_committed_fixture_path_matches_its_source():
     folder or file named after its source. Without that, every e2e run would
     be rejected."""
     paths = _fixture_paths()
-    assert {source for _path, source in paths} == {"bls", "market", "noaa", "sec"}
+    assert {source for _path, source in paths} == {
+        "bls", "market", "noaa", "rates", "sec",
+    }
     for path, source in paths:
         assert sources.match_path(path).name == source, path
 
@@ -454,6 +521,46 @@ def test_every_committed_fixture_path_matches_its_source():
 ])
 def test_an_archive_path_matches_by_its_fragment(path, source):
     assert sources.match_path(path).name == source
+
+
+# The seven rate feeds as the scheduled run names them: each feed's newest
+# year file.
+RATE_FEED_PATHS = (
+    "s3a://b/raw/source=fed/feed=prime_rate/2026.snappy.parquet",
+    "s3a://b/raw/source=fed/feed=consumer_credit_terms/2026.snappy.parquet",
+    "s3a://b/raw/source=fdic/feed=national_rates/2026.snappy.parquet",
+    "s3a://b/raw/source=fhfa/feed=nmdb_rate/2025.snappy.parquet",
+    "s3a://b/raw/source=cfpb/feed=apor_fixed/2026.snappy.parquet",
+    "s3a://b/raw/source=cfpb/feed=apor_adjustable/2026.snappy.parquet",
+    "s3a://b/raw/source=ncua/feed=rates/2025.snappy.parquet",
+)
+
+
+@pytest.mark.parametrize("where", ["archive", "mirror"])
+@pytest.mark.parametrize("path", RATE_FEED_PATHS)
+def test_each_rate_feed_picks_rates_and_no_other_source(path, where):
+    """In the archive, and where staging copies the file on each node:
+    <mirror>/<bucket>/<key> (bin/stage_sources.sh)."""
+    if where == "mirror":
+        path = "/srv/mirror/" + path.removeprefix("s3a://")
+    assert [spec.name for spec in sources.specs_for_path(path)] == ["rates"]
+    assert sources.match_path(path).name == "rates"
+
+
+def test_source_federalreserve_is_not_source_fed():
+    """The rate fragments end in a slash, so a longer partition that starts
+    the same way matches no source."""
+    path = "s3a://b/raw/source=federalreserve/"
+    assert sources.specs_for_path(path) == ()
+    with pytest.raises(ValueError, match="matches no registered source"):
+        sources.match_path(path)
+
+
+def test_a_run_over_the_seven_rate_feeds_reads_rates_once():
+    """The run records this list, and the day marker's sources list is built
+    from it: one name for all seven feeds, and no feed names beside it."""
+    assert sources.sources_read(RATE_FEED_PATHS) == ["rates"]
+    assert [spec.name for spec in sources.pick(RATE_FEED_PATHS)] == ["rates"]
 
 
 def test_a_fragment_outranks_a_folder_named_after_another_source():
@@ -536,6 +643,21 @@ def test_a_source_term_and_one_minted_from_it_name_the_same_source(source, term,
     """
     assert sources.source_of_type_uri(term) == source
     assert sources.source_of_type_uri(minted) == source
+
+
+@pytest.mark.parametrize("term", [
+    str(RATES_COMMON.Day),
+    str(FED_RATES.PrimeRateObservation),
+    str(FDIC_RATES.NationalRateObservation),
+    str(NMDB.RateObservation),
+    str(APOR.FixedRateObservation),
+    str(NCUA_RATES.RateObservation),
+    f"{RATES_ENRICHMENT}Thing",
+])
+def test_a_rate_term_belongs_to_rates(term):
+    """A term from each of the six rate vocabularies, and one from the rates
+    enrichment namespace, where nothing is minted yet."""
+    assert sources.source_of_type_uri(term) == "rates"
 
 
 @pytest.mark.parametrize("namespace", [ns for ns, _prefix in sources.SHARED_NAMESPACES])
@@ -646,6 +768,7 @@ def test_the_rule_covers_every_source_vocabulary():
         "CPI", "PPI", "ECI", "EMPSIT", "JOLTS", "LAUS", "METRO", "REALER",
         "WKYENG", "XIMPIM", "BLS_COMMON", "SEC_FILINGS", "SEC_COMMON",
         "SEC_COMPANYFACTS", "MARKET_QUOTES", "CAP", "WEATHER", "ALERT",
+        "RATES_COMMON", "FED_RATES", "FDIC_RATES", "NMDB", "APOR", "NCUA_RATES",
     }
 
 
