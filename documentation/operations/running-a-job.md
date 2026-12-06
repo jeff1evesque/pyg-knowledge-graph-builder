@@ -69,7 +69,7 @@ When config is empty, sensible defaults are inferred from the data.
 | `--dataset` | No | `""` | Names the combination of sources this run is built from, e.g. `all-sources`. Recorded in the enriched output's `dataset.json`, and from there in every `graph_schema.json`; it is also the folder a published run lands in — see [Naming the dataset](#naming-the-dataset) |
 | `--pyg_config` | No | `{}` | JSON string with PyG construction config |
 | `--parquet_partitions` | No | `200` | Number of Parquet output partitions |
-| `--source_format` | No | `ntriples` | Source RDF format: `ntriples` (one triple per line in `.nt` files) or `turtle_parquet` (self-contained Turtle blobs in a Parquet column). Applies to modes `full` and `enrichment_only` only — `pyg_only` always reads enriched Parquet written by this pipeline. A source whose spec sets its own `source_format` is read in that format instead, so a source that only arrives as N-Triples can share a run with Turtle-in-Parquet sources. The four registered sources set none |
+| `--source_format` | No | `ntriples` | Source RDF format: `ntriples` (one triple per line in `.nt` files) or `turtle_parquet` (self-contained Turtle blobs in a Parquet column). Applies to modes `full` and `enrichment_only` only — `pyg_only` always reads enriched Parquet written by this pipeline. A source whose spec sets its own `source_format` is read in that format instead, so a source that only arrives as N-Triples can share a run with Turtle-in-Parquet sources. The five registered sources set none |
 | `--turtle_column` | No | *(auto)* | Column name containing Turtle strings when `--source_format=turtle_parquet`. Ignored for `ntriples` format. Left unset, the column is resolved **per source path**, against the source's own `turtle_columns` when its spec lists them and `TURTLE_COLUMN_CANDIDATES` (`triples`, then `rdf_turtle`) otherwise, so one run can span sources whose schemas disagree; set it to force a single name everywhere |
 | `--market_sector_definitions_bucket` | No | `""` | S3 bucket holding the S&P 500 constituents CSVs. **Set this for real runs** — three cross-source links are empty or degraded without it; see the note under Cross-Source Linking |
 | `--market_sector_definitions_key` | No | `""` | S3 **prefix** holding those CSVs, or that prefix's `latest.csv` — both work the same. Supplies three things: the ticker to company-ID map that keys the company bridge, the GICS sector classification, and the sub-industry peer links. Without it the first and third are empty and sector classification falls back to a small built-in list. Which CSV a run reads is [Picking the constituents CSV](#picking-the-constituents-csv) |
@@ -356,7 +356,7 @@ touches one. `notebook/multi_experiment.ipynb` reads the list from the run's
 `env.sh`, comma-separated, and puts it on every assembly leg:
 
 ```bash
-export PYG_EXCLUDE_NODE_TYPES=cap_Area,cap_Geocode,cap_Info,weather_WeatherAlert,filings_XbrlFact,filings_XbrlDimension,sec_codes_XbrlConcept
+export PYG_EXCLUDE_NODE_TYPES=cap_Area,cap_Geocode,cap_Info,weather_WeatherAlert,filings_XbrlFact,filings_XbrlDimension,sec_codes_XbrlConcept,fed_rates_PrimeRateObservation,fed_rates_ConsumerCreditRateObservation,fed_rates_AccountGroup,fdic_rates_NationalRateObservation,nmdb_RateObservation,nmdb_Market,nmdb_LoanType,nmdb_LoanPurpose,apor_FixedRateObservation,apor_AdjustableRateObservation,apor_InputSurvey,ncua_rates_RateObservation,ncua_rates_InstitutionType,rates_common_Month,rates_common_Day,rates_common_Quarter,rates_common_Product
 ```
 
 It narrows the `.pt` and nothing else. The
@@ -391,6 +391,15 @@ as well, `sec_codes_XbrlConcept`: only the facts link to them, so without the
 facts they would sit in the `.pt` with no edge. Everything else from the filings
 feed stays in the `.pt`: filings, issuers, 8-K items, insider transactions and
 acceptance times. The query tables keep the XBRL facts and their concepts too.
+
+**It also excludes the interest rates**, all 17 of their node types, so the
+[rate feeds](../reference/sources.md#interest-rates) are in the query tables
+only. The node vector has room for 192 classes, and the `.pt` for 2026-12-04
+used 182, so without the list the build would stop at its class check. Widening
+the class list moves every class to a new position, and the models trained on
+the `.pt` would have to start over. A left-out type takes no room in the list,
+because only the kept nodes' types get a place, and its values stay out of the
+normalization.
 
 ### Option rows store only the positions that vary
 
@@ -767,7 +776,16 @@ written so that one file serves every day:
   them instead of naming one run.
 - **Yearly files go in `PYG_YEARLY_SOURCE_PREFIXES`.** A feed with one file per year can
   stay on last year's well into the new one, so a run reads the newest year that is not
-  after the data day's, and logs which.
+  after the data day's, and logs which. The seven
+  [rate feeds](../reference/sources.md#interest-rates) go here, each under `raw/`:
+  `source=fed/feed=prime_rate/`, `source=fed/feed=consumer_credit_terms/`,
+  `source=fdic/feed=national_rates/`, `source=fhfa/feed=nmdb_rate/`,
+  `source=cfpb/feed=apor_fixed/`, `source=cfpb/feed=apor_adjustable/` and
+  `source=ncua/feed=rates/`. Each has a file for 2025 or 2026, so none of them skips a
+  day: a 2026 day reads FHFA's and NCUA's 2025 files. A checkout from before the rates
+  were registered rejects these paths, because no source it knows claims them, so add
+  them only once the schedule's checkout registers `rates`. Add the 17 rate types to
+  `PYG_EXCLUDE_NODE_TYPES` with them, or the build stops at its class check.
 - **Daily snapshots go in `PYG_LATEST_SOURCE_PREFIXES`.** A prefix holding one
   `year=YYYY/month=MM/DD.*` file per day, such as the SEC company facts snapshot
   (`raw/source=sec/feed=companyfacts_snapshot/`), is read at the newest day **before**
