@@ -15,6 +15,7 @@ pyg-knowledge-graph-builder/
 │   ├── daily_run.sh                        # one scheduled day: check, run, publish, archive, prune
 │   ├── generate_bls_e2e_fixtures.py        # rebuild the BLS e2e fixtures from the archive
 │   ├── generate_market_e2e_fixtures.py     # rebuild the market e2e fixtures from snapshots
+│   ├── generate_rates_e2e_fixtures.py      # rebuild the rates e2e fixtures from each feed's newest file
 │   ├── generate_report.sh                  # run every suite -> reports/tests/report.{html,json}
 │   ├── generate_sec_e2e_fixtures.py        # rebuild the SEC e2e fixtures from the archive
 │   ├── generate_test_report.py             # the report renderer (reads pytest JUnit XML)
