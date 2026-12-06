@@ -11,7 +11,9 @@ Coverage matrix:
   * modes:   full, and the split enrichment_only -> pyg_only round-trip
   * loaders: turtle_parquet (production UDF path) and ntriples (default loader)
 
-Sources: noaa / market / sec / bls — all of them.
+Sources: noaa / market / sec / bls / rates — all of them. The rates fixtures
+are read like the rest, but their node types are left out of every .pt built
+here, as the scheduled run leaves them out of its own (see RATE_NODE_TYPES).
 
 Marked ``e2e`` so it is excluded from the fast unit suite (``-m "not e2e"``) and
 run on its own (``-m e2e``). It is HEAVY: the enrichment fans out into ~1,300
@@ -52,12 +54,40 @@ METADATA_FILES = {
     "slot_mapping.json",
 }
 
+# The rate feeds' node types. The scheduled run leaves all of them out of its
+# .pt through PYG_EXCLUDE_NODE_TYPES (bin/profiles/run-env.example.sh), so the
+# rates reach the query tables only. Every .pt built here leaves them out the
+# same way. The rates link to no other source, by design, so in a .pt they would
+# sit on their own and fail _assert_no_source_builds_as_an_island.
+RATE_NODE_TYPES = (
+    "fed_rates_PrimeRateObservation", "fed_rates_ConsumerCreditRateObservation",
+    "fed_rates_AccountGroup", "fdic_rates_NationalRateObservation",
+    "nmdb_RateObservation", "nmdb_Market", "nmdb_LoanType", "nmdb_LoanPurpose",
+    "apor_FixedRateObservation", "apor_AdjustableRateObservation",
+    "apor_InputSurvey", "ncua_rates_RateObservation",
+    "ncua_rates_InstitutionType", "rates_common_Month", "rates_common_Day",
+    "rates_common_Quarter", "rates_common_Product",
+)
+
 
 def _turtle_parquet_source_paths():
     """One source path per leaf dir that holds a .parquet fixture."""
     dirs = sorted({str(p.parent) for p in TURTLE_PARQUET.rglob("*.parquet")})
     assert dirs, f"no turtle-parquet fixtures under {TURTLE_PARQUET}"
     return dirs
+
+
+def _without_rates(pyg_config=""):
+    """A pyg_config JSON string that also leaves the rate types out of the .pt.
+
+    Keeps everything the caller set. If the caller names its own
+    exclude_node_types, the rate types are added to that list.
+    """
+    settings = json.loads(pyg_config) if pyg_config else {}
+    settings["exclude_node_types"] = [
+        *settings.get("exclude_node_types", ()), *RATE_NODE_TYPES,
+    ]
+    return json.dumps(settings)
 
 
 def _make_config(**overrides):
@@ -71,6 +101,8 @@ def _make_config(**overrides):
         "parquet_partitions": "2",
     }
     args.update({k: str(v) for k, v in overrides.items()})
+    # Merged into the caller's own pyg_config, if it passed one.
+    args["pyg_config"] = _without_rates(args.get("pyg_config", ""))
     return JobConfig(args)
 
 
@@ -623,6 +655,8 @@ def _start_pipeline_subprocess(work_dir):
         "--parquet_partitions", "2",
         "--local_work_dir", str(work_dir),
         "--source_paths", ",".join(_turtle_parquet_source_paths()),
+        # Without the rate types, like every other .pt built here.
+        "--pyg_config", _without_rates(),
     ]
     return subprocess.Popen(
         cmd, cwd=str(REPO_ROOT), env=env,
@@ -2362,13 +2396,17 @@ SOURCE_DISTANCES = {
 }
 
 # What the scheduled run leaves out of its .pt, through PYG_EXCLUDE_NODE_TYPES in
-# its env.sh (bin/profiles/run-env.example.sh): NOAA weather, the filings feed's
-# XBRL facts, whose numbers the .pt takes from the companyfacts snapshot instead
-# (#437), and the concepts only those facts link to. Named here only to
-# check that leaving them out does not reroute the pairs that remain.
+# its env.sh (bin/profiles/run-env.example.sh), in the same order: NOAA weather,
+# the filings feed's XBRL facts, whose numbers the .pt takes from the
+# companyfacts snapshot instead (#437), the concepts only those facts link to,
+# and every rate type. Named here only to check that leaving them out does not
+# reroute the pairs that remain. The rate types are already missing from the
+# graphs this checks: the smoke leaves them out of its own builds, because the
+# rates link to no other source (see RATE_NODE_TYPES).
 PRODUCTION_EXCLUDED_NODE_TYPES = (
     "cap_Area", "cap_Geocode", "cap_Info", "weather_WeatherAlert",
     "filings_XbrlFact", "filings_XbrlDimension", "sec_codes_XbrlConcept",
+    *RATE_NODE_TYPES,
 )
 
 
