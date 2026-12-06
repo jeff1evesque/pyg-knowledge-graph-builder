@@ -145,7 +145,8 @@ pyg-knowledge-graph-builder/
 │   │   ├── bls.py                          # One spec per source
 │   │   ├── sec.py
 │   │   ├── market.py
-│   │   └── noaa.py
+│   │   ├── noaa.py
+│   │   └── rates.py
 │   └── utils/
 │       ├── __init__.py
 │       ├── namespaces.py                   # Namespace constants; imports nothing
@@ -244,7 +245,7 @@ of its own, laid out the way the files are under `PYG_LOCAL_SOURCE_ROOT`:
 |--------|------|--------------|
 | `rdf_utils.py` | URI string helpers, edge-origin classification, and the canonical `NAMESPACE_PREFIXES` registry (single source of truth for all PyG builder modules), built from the source specs in `sources/`, and `ONTOLOGY_NAMESPACE_INDICES`, the fixed ontology-source slots of the first 26 namespaces. Re-exports every constant in `namespaces.py`, so imports from here keep working | No (pure Python) |
 | `namespaces.py` | The namespace constants: each source's vocabularies, the publisher vocabularies reused at their real URIs, and the namespaces this pipeline mints. Imports nothing from `spark_jobs`, which is what lets the source specs use them while `rdf_utils.py` builds its tables from those specs | No (pure Python) |
-| `sources/` | One `SourceSpec` per data source (`bls.py`, `sec.py`, `market.py`, `noaa.py`): its namespaces, path fragments, format, date predicates, mapping rows and edge relation fragments, and the functions the job calls for it (path check, identifier repair, linker, period collector, cross-source keys and steps). `__init__.py` holds the registry, matches each input path to one source, and builds the per-source tables from every spec: the namespace table and its source and enrichment subsets, the synthetic period prefixes, the ontology mapping rows and the edge relation fragments. See [Registering a source](sources.md#registering-a-source) | No (pure Python) |
+| `sources/` | One `SourceSpec` per data source (`bls.py`, `sec.py`, `market.py`, `noaa.py`, `rates.py`): its namespaces, path fragments, format, date predicates, mapping rows and edge relation fragments, and the functions the job calls for it (path check, identifier repair, linker, period collector, cross-source keys and steps). `__init__.py` holds the registry, matches each input path to one source, and builds the per-source tables from every spec: the namespace table and its source and enrichment subsets, the synthetic period prefixes, the ontology mapping rows and the edge relation fragments. See [Registering a source](sources.md#registering-a-source) | No (pure Python) |
 | `patterns.py` / `correlations.py` / `measurements.py` | Configuration dictionaries (sector keywords, correlation definitions) | No (pure Python) |
 | `pipeline.py` | Orchestrates enrichment steps, manages triples DataFrame | Yes |
 | `temporal_unifier.py` | Produces unified month/year/quarter triples | Yes |
