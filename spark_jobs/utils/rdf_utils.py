@@ -16,6 +16,7 @@ from spark_jobs import sources
 # import cycle. They are re-exported so every existing import keeps working.
 from spark_jobs.utils.namespaces import (  # noqa: F401
     ALERT,
+    APOR,
     ATOM,
     BLS_COMMON,
     BLS_ENRICHMENT,
@@ -23,6 +24,8 @@ from spark_jobs.utils.namespaces import (  # noqa: F401
     CPI,
     ECI,
     EMPSIT,
+    FDIC_RATES,
+    FED_RATES,
     GEOSPARQL,
     IDENTIFIER_BASE,
     JOLTS,
@@ -30,9 +33,13 @@ from spark_jobs.utils.namespaces import (  # noqa: F401
     MARKET_ENRICHMENT,
     MARKET_QUOTES,
     METRO,
+    NCUA_RATES,
+    NMDB,
     NOAA_ENRICHMENT,
     ONTOLOGY_BASE,
     PPI,
+    RATES_COMMON,
+    RATES_ENRICHMENT,
     REALER,
     SEC_CODES,
     SEC_COMMON,
@@ -255,8 +262,8 @@ def hashed_ontology_namespaces(
     namespace_prefixes: Optional[Sequence[Tuple[str, str]]] = None,
 ) -> List[str]:
     """The registered namespaces that get a hashed slot, in table order: those
-    not in ONTOLOGY_NAMESPACE_INDICES. Today, the companyfacts snapshot's and
-    the SEC codes'.
+    not in ONTOLOGY_NAMESPACE_INDICES. Today, the companyfacts snapshot's, the
+    SEC codes' and the rate feeds'.
 
     ``namespace_prefixes`` defaults to NAMESPACE_PREFIXES. A test passes a table
     with a toy source in it.
