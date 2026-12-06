@@ -43,8 +43,9 @@ SPEC = SourceSpec(
         (str(RATES_ENRICHMENT), "rates_enrichment"),
     ),
     enrichment_namespace=str(RATES_ENRICHMENT),
-    # No date predicates: periods arrive as URIs (id/rates/common/month/2026-11),
-    # as BLS's do. No linker and no cross-source steps.
+    # No date predicates: a period arrives as a URI (id/rates/common/month/2026-11).
+    # Unlike BLS, rates has no period collector either, so the temporal unifier
+    # skips the rates. No linker and no cross-source steps.
     entity_namespaces=(
         str(RATES_COMMON), str(FED_RATES), str(FDIC_RATES),
         str(NMDB), str(APOR), str(NCUA_RATES),
