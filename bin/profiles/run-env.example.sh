@@ -176,7 +176,7 @@ export PYG_TIME_PERIOD=YYYY-MM
 # into the new year.
 # export PYG_YEARLY_SOURCE_PREFIXES="s3a://BUCKET/PREFIX/feed=A/,s3a://BUCKET/PREFIX/feed=B/"
 # The scheduled run also reads the seven rate feeds, for the query tables only:
-# export PYG_YEARLY_SOURCE_PREFIXES="$PYG_YEARLY_SOURCE_PREFIXES,s3a://BUCKET/raw/source=fed/feed=prime_rate/,s3a://BUCKET/raw/source=fed/feed=consumer_credit_terms/,s3a://BUCKET/raw/source=fdic/feed=national_rates/,s3a://BUCKET/raw/source=fhfa/feed=nmdb_rate/,s3a://BUCKET/raw/source=cfpb/feed=apor_fixed/,s3a://BUCKET/raw/source=cfpb/feed=apor_adjustable/,s3a://BUCKET/raw/source=ncua/feed=rates/"
+# export PYG_YEARLY_SOURCE_PREFIXES="${PYG_YEARLY_SOURCE_PREFIXES:+$PYG_YEARLY_SOURCE_PREFIXES,}s3a://BUCKET/raw/source=fed/feed=prime_rate/,s3a://BUCKET/raw/source=fed/feed=consumer_credit_terms/,s3a://BUCKET/raw/source=fdic/feed=national_rates/,s3a://BUCKET/raw/source=fhfa/feed=nmdb_rate/,s3a://BUCKET/raw/source=cfpb/feed=apor_fixed/,s3a://BUCKET/raw/source=cfpb/feed=apor_adjustable/,s3a://BUCKET/raw/source=ncua/feed=rates/"
 # Prefixes that hold one year=YYYY/month=MM/DD.* snapshot per day. Each run reads the
 # newest day before the data day and at most the look-back before it, and logs which.
 # The data day's own snapshot is written after its market closed, and a day whose
