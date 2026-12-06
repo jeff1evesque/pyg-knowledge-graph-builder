@@ -7,7 +7,7 @@
      aria-labelledby="archTitle archDesc"
      style="width:100%;height:auto;display:block;margin:1.2rem auto">
   <title id="archTitle">Pipeline architecture</title>
-  <desc id="archDesc">Turtle from four sources is parsed into one triples
+  <desc id="archDesc">Turtle from five sources is parsed into one triples
     DataFrame, enriched, and built into a PyTorch Geometric HeteroData graph.
     All three stages run on Spark executors with the RAPIDS Accelerator. The
     outputs are enriched Parquet, query tables for SQL, SPARQL and LLM
@@ -34,24 +34,27 @@
 
   <!-- sources -->
   <text class="cap" x="8" y="26">SOURCES</text>
-  <rect class="box" x="8" y="38" width="140" height="42" rx="5"/>
-  <text class="lbl" x="20" y="58">BLS</text>
-  <text class="sub" x="20" y="72">10 categories</text>
-  <rect class="box" x="8" y="90" width="140" height="42" rx="5"/>
-  <text class="lbl" x="20" y="110">Market</text>
-  <text class="sub" x="20" y="124">intraday snapshots</text>
-  <rect class="box" x="8" y="142" width="140" height="42" rx="5"/>
-  <text class="lbl" x="20" y="162">NOAA</text>
-  <text class="sub" x="20" y="176">weather alerts</text>
-  <rect class="box" x="8" y="194" width="140" height="42" rx="5"/>
-  <text class="lbl" x="20" y="214">SEC</text>
-  <text class="sub" x="20" y="228">filings, company facts</text>
-  <text class="sub" x="8" y="258">Turtle in Parquet</text>
-  <text class="sub" x="8" y="272">100+ ontologies</text>
+  <rect class="box" x="8" y="36" width="140" height="36" rx="5"/>
+  <text class="lbl" x="20" y="52">BLS</text>
+  <text class="sub" x="20" y="66">10 categories</text>
+  <rect class="box" x="8" y="80" width="140" height="36" rx="5"/>
+  <text class="lbl" x="20" y="96">Market</text>
+  <text class="sub" x="20" y="110">intraday snapshots</text>
+  <rect class="box" x="8" y="124" width="140" height="36" rx="5"/>
+  <text class="lbl" x="20" y="140">NOAA</text>
+  <text class="sub" x="20" y="154">weather alerts</text>
+  <rect class="box" x="8" y="168" width="140" height="36" rx="5"/>
+  <text class="lbl" x="20" y="184">Rates</text>
+  <text class="sub" x="20" y="198">7 interest rate feeds</text>
+  <rect class="box" x="8" y="212" width="140" height="36" rx="5"/>
+  <text class="lbl" x="20" y="228">SEC</text>
+  <text class="sub" x="20" y="242">filings, company facts</text>
+  <text class="sub" x="8" y="266">Turtle in Parquet</text>
+  <text class="sub" x="8" y="280">100+ ontologies</text>
 
   <!-- sources into the cluster -->
-  <path class="flow" d="M148 137 H176"/>
-  <path class="tip" d="M176 132 l10 5 -10 5 z"/>
+  <path class="flow" d="M148 142 H176"/>
+  <path class="tip" d="M176 137 l10 5 -10 5 z"/>
 
   <!-- the cluster band -->
   <rect class="band" x="190" y="18" width="378" height="264" rx="8"/>
