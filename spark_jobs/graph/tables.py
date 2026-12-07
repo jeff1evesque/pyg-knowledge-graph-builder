@@ -928,8 +928,10 @@ HOUSING_SCHEMA = (
 # leave it out. A December day of 2.87 million rows wrote 11.5 MB.
 HOUSING_ROW_GROUP_BYTES = 1024 * 1024
 
-# Spark's switch for moving pandas data to and from the JVM as Arrow.
+# Spark's switches for moving pandas data to the JVM as Arrow, and for falling
+# back to rows when it cannot.
 _ARROW_TRANSFER = "spark.sql.execution.arrow.pyspark.enabled"
+_ARROW_FALLBACK = "spark.sql.execution.arrow.pyspark.fallback.enabled"
 
 
 def _frame_from_arrow(spark: SparkSession, table, schema: str) -> DataFrame:
@@ -937,23 +939,44 @@ def _frame_from_arrow(spark: SparkSession, table, schema: str) -> DataFrame:
 
     Moved as Arrow batches rather than one Python object per row: for a
     December day's 2.87 million housing rows that took 1.5 s and 1.3 GB of
-    driver memory, against 23 s and 4.1 GB as rows. The switch is off for the
-    rest of the job (bin/submit_spark_job.sh, PYSPARK_ARROW_ENABLED), so it is
-    turned on for this one call and put back as it was. Spark's fallback stays
-    on, so a frame it cannot move as Arrow still arrives, the slow way.
+    driver memory, against 23 s and 4.1 GB as rows. The Arrow switch is off
+    for the rest of the job (bin/submit_spark_job.sh, PYSPARK_ARROW_ENABLED),
+    so it is turned on for this one call and put back as it was.
+
+    Each column is joined into one piece first. pandas keeps a text column's
+    Arrow pieces as they are, and Spark cannot move a column in more than one
+    piece as Arrow.
+
+    Spark's own fallback is turned off for the call too. It sends the pandas
+    frame as rows, and pandas marks a missing text as NaN, which arrived as
+    the text "NaN": 305,652 metros on a December day. When Arrow fails, the
+    rows go from the Arrow table instead, the slow way, with every none kept.
     """
     if table.num_rows == 0:
         return spark.createDataFrame([], schema)
     conf = spark.conf
-    previous = conf.get(_ARROW_TRANSFER, None)
+    previous = {name: conf.get(name, None) for name in (_ARROW_TRANSFER, _ARROW_FALLBACK)}
     conf.set(_ARROW_TRANSFER, "true")
+    conf.set(_ARROW_FALLBACK, "false")
     try:
-        return spark.createDataFrame(table.to_pandas(), schema)
+        try:
+            return spark.createDataFrame(
+                table.combine_chunks().to_pandas(), schema
+            )
+        except Exception as e:  # whatever Arrow raised, the rows still go
+            logger.warning(
+                f"Could not move {table.num_rows:,} rows into Spark as Arrow "
+                f"({type(e).__name__}: {e}); moving them as rows instead"
+            )
+            return spark.createDataFrame(
+                [tuple(row.values()) for row in table.to_pylist()], schema
+            )
     finally:
-        if previous is None:
-            conf.unset(_ARROW_TRANSFER)
-        else:
-            conf.set(_ARROW_TRANSFER, previous)
+        for name, value in previous.items():
+            if value is None:
+                conf.unset(name)
+            else:
+                conf.set(name, value)
 
 
 def write_housing(spark: SparkSession, table, root: str, day: str) -> str:
