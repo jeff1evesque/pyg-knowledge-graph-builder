@@ -62,6 +62,12 @@ export PYG_TIME_PERIOD=YYYY-MM
 # export PYG_MINUTE_QUOTES_BUCKET=BUCKET
 # export PYG_MINUTE_QUOTES_PREFIX=PREFIX
 
+# The housing feeds, for the housing/ query table, read the same way: one folder per
+# feed, each holding one YYYY.snappy.parquet file per year, named for its folder less a
+# leading feed=. A feed with no file to read is logged and left out. The scheduled run
+# reads all twelve:
+# export PYG_HOUSING_PREFIXES="s3a://BUCKET/PREFIX/feed=asking_price/,s3a://BUCKET/PREFIX/feed=asking_price_weekly/,s3a://BUCKET/PREFIX/feed=days_to_pending/,s3a://BUCKET/PREFIX/feed=for_sale/,s3a://BUCKET/PREFIX/feed=for_sale_weekly/,s3a://BUCKET/PREFIX/feed=home_value/,s3a://BUCKET/PREFIX/feed=home_value_forecast/,s3a://BUCKET/PREFIX/feed=new_listings/,s3a://BUCKET/PREFIX/feed=price_cuts/,s3a://BUCKET/PREFIX/feed=price_cuts_weekly/,s3a://BUCKET/PREFIX/feed=rent/,s3a://BUCKET/PREFIX/feed=sale_price/"
+
 # Node types left out of the .pt. The query tables keep them. The scheduled run leaves
 # out NOAA weather, the filings feed's XBRL facts and the concepts they measure, and
 # every rate feed type, so the rates go to the query tables only; see running-a-job.md.
