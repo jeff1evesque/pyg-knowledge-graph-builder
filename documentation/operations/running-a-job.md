@@ -79,6 +79,7 @@ When config is empty, sensible defaults are inferred from the data.
 | `--companyfacts_history_prefix` | No | `""` | Where the history's `YYYY.snappy.parquet` files sit in `--companyfacts_history_bucket`, such as `raw/source=sec/feed=companyfacts`. Empty is the bucket's root |
 | `--minute_quotes_bucket` | No | `""` | S3 bucket holding the one-minute quote feed. The day's files become the [`minute_quotes/`](../reference/tables.md#minute_quotes) query table. Unset, there is no `minute_quotes/` table and nothing else changes; see [The minute quote feed](#the-minute-quote-feed) |
 | `--minute_quotes_prefix` | No | `""` | Where the feed's `year=` folders sit in `--minute_quotes_bucket`. Empty is the bucket's root |
+| `--housing_prefixes` | No | `""` | Comma-separated folders of the housing feeds, one per feed, each holding one `YYYY.snappy.parquet` file per year: `s3://` or `s3a://` URIs, or local paths. A feed is named for its folder, less a leading `feed=`. Their rows become the [`housing/`](../reference/tables.md#housing) query table. Unset, there is no `housing/` table and nothing else changes; see [The housing feeds](#the-housing-feeds) |
 
 Metadata files are always written when mode is `full` or `pyg_only`. Mode `enrichment_only` does not produce metadata files (no PyG graph is built in that mode).
 
@@ -220,6 +221,58 @@ how many it dropped.
 The notebook passes the two flags to the seed leg from `PYG_MINUTE_QUOTES_BUCKET`
 and `PYG_MINUTE_QUOTES_PREFIX`, and `bin/daily_run.sh` does not list the feed
 with the sources, so a day is never skipped for want of it.
+
+### The housing feeds
+
+The twelve housing feeds are not source paths either. Each is a folder of one
+Parquet file per year, and `--housing_prefixes` names the folders, one per feed:
+
+```
+<folder>/YYYY.snappy.parquet
+```
+
+A feed is named for its folder, less a leading `feed=`, so
+`<prefix>/feed=home_value/` is `home_value`. For each feed the run lists the
+folder on the driver and reads the newest file not after the day's year, next
+year's file when there is one, and last year's from January to March;
+[Housing market feeds](../reference/sources.md#housing-market-feeds) says why. It
+logs which files each feed read:
+
+```
+  housing: home_value_forecast reads 2026.snappy.parquet, 2027.snappy.parquet
+```
+
+It writes the rows of every feed it read to
+[`housing/`](../reference/tables.md#housing), with each ZIP code as five-digit
+text, each name upstream left empty as null, and a figure upstream stored twice
+only once, as it was first stored. Each file is downloaded whole: on
+2026-12-06 a December day's files came to 0.22 GB, and gave 2,869,869 rows.
+
+Missing housing feeds never stop a run. With no `--housing_prefixes`, the run
+logs that at INFO and writes no `housing/` partition. Each of these costs one
+feed: the run leaves it out and writes the table from the rest.
+
+- a folder with no file for the day's year or before
+- a folder that cannot be listed
+- a file that cannot be read, or has no `zip_code`, `period_end` or `value`
+  column
+- a second folder with the name of a feed already read
+
+The run logs one WARNING for them, counting the feeds it left out and naming the
+first, with why. When no feed is left, it logs a second WARNING and writes no
+`housing/` partition. Every other table and the `.pt` build as usual either way.
+A row with no ZIP code, no period end or no number is skipped, and the run logs
+how many at WARNING. A figure stored twice is kept once, and the run logs how
+many it dropped at INFO.
+
+The notebook passes the flag to the seed leg from `PYG_HOUSING_PREFIXES`, and
+`bin/daily_run.sh` does not list the feeds with the sources, so a day is never
+skipped for want of them. For a scheduled run to read them, set
+`PYG_HOUSING_PREFIXES` in its `env.sh` to the twelve folders, as
+[`bin/profiles/run-env.example.sh`](https://github.com/jeff1evesque/pyg-knowledge-graph-builder/blob/master/bin/profiles/run-env.example.sh)
+shows. They do not go in `PYG_YEARLY_SOURCE_PREFIXES`, which is for sources: no
+registered source claims a housing folder, so the job would reject it before it
+starts.
 
 Jobs are launched with `bin/submit_spark_job.sh`, which packages the code
 and submits to the Spark standalone master with the RAPIDS Accelerator
@@ -786,6 +839,9 @@ written so that one file serves every day:
   were registered rejects these paths, because no source it knows claims them, so add
   them only once the schedule's checkout registers `rates`. Add the 17 rate types to
   `PYG_EXCLUDE_NODE_TYPES` with them, or the build stops at its class check.
+- **The housing feeds go in `PYG_HOUSING_PREFIXES`**, not with the yearly files. They
+  are not a source, and the job picks each feed's files itself; see
+  [The housing feeds](#the-housing-feeds).
 - **Daily snapshots go in `PYG_LATEST_SOURCE_PREFIXES`.** A prefix holding one
   `year=YYYY/month=MM/DD.*` file per day, such as the SEC company facts snapshot
   (`raw/source=sec/feed=companyfacts_snapshot/`), is read at the newest day **before**
