@@ -23,6 +23,10 @@ about what must NOT reach them:
     history instead, on the same terms as ``splits/``
   * ``minute_quotes/`` comes from the minute feed, one row per stock per
     minute, sorted by ticker, and a day with no files gets no partition
+  * ``housing/`` comes from the housing feeds, on the same terms as
+    ``splits/``, in one file sorted as the reader sorted it. The rows move
+    into Spark as Arrow, and a missing name stays none, never the text "NaN",
+    whichever way they go, and they never all travel in one task (#482)
   * the rate feeds reach every table, read from their committed fixtures,
     while the scheduled run's exclusion list keeps every rate type out of the
     ``.pt`` (#481)
@@ -30,8 +34,11 @@ about what must NOT reach them:
 Tier 4: real Spark, small frames, no cluster.
 """
 import json
+import logging
 import os
 import re
+import subprocess
+import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +46,15 @@ from types import SimpleNamespace
 import pytest
 
 from companyfacts_feed import fact, history_object
+from housing_feed import (
+    FORECAST_COLUMNS,
+    feed_objects,
+    forecast,
+    observation,
+    write_feed,
+    year_file,
+)
+from housing_feed import folder_client as housing_client
 from minute_quote_feed import file_name, folder_client, minute_file, quote
 from spark_jobs.enrichment.temporal_unifier import (
     COVERS_DAY_PRED,
@@ -49,8 +65,14 @@ from spark_jobs.enrichment.temporal_unifier import (
     UNIFIED_MONTH_TYPE,
 )
 from spark_jobs.graph.config import JobConfig
+from spark_jobs.graph.housing import read_housing
 from spark_jobs.graph.loading import load_source_triples
-from spark_jobs.graph.tables import market_coverage, table_path, write_query_tables
+from spark_jobs.graph.tables import (
+    market_coverage,
+    table_path,
+    write_housing,
+    write_query_tables,
+)
 from split_feed import feed_client, month_object
 from spark_jobs.pyg_builder.naming import RDF_TYPE
 from spark_jobs.pyg_builder.node_mapper import NodeMapper
@@ -1382,6 +1404,332 @@ def test_reading_the_minute_feed_changes_no_other_table(spark, tmp_path):
         ]
         assert compared[0] == compared[1], table
     assert _store_triples(with_feed["graph"]) == _store_triples(without["graph"])
+
+
+# ======================================================================
+# housing/
+# ======================================================================
+
+HOUSING_PREFIX = "raw/housing"
+HOUSING_DTYPES = [
+    ("feed", "string"), ("zip_code", "string"), ("region_id", "string"),
+    ("state", "string"), ("county", "string"), ("city", "string"),
+    ("metro", "string"), ("period_end", "date"), ("value", "double"),
+    ("first_stored", "date"), ("base_date", "date"),
+]
+# Spark's switches for moving pandas data as Arrow, and for falling back to
+# rows when that fails. Written out rather than taken from tables.py, so a
+# wrong name there fails here.
+ARROW_SWITCHES = (
+    "spark.sql.execution.arrow.pyspark.enabled",
+    "spark.sql.execution.arrow.pyspark.fallback.enabled",
+)
+# Two feeds' files for DAY, the rows not in the table's order: a ZIP code
+# outside any metro and with no city name, and a period stored twice.
+HOUSING_FILES = {
+    "rent": {"2026.snappy.parquet": year_file([
+        observation(zip_code="02140", period_end="2026-08-31", value="2950",
+                    first_stored="2026-09-10"),
+        observation(zip_code="02139", period_end="2026-08-31", value="3100",
+                    first_stored="2026-09-10", metro="", city=""),
+        observation(zip_code="02139", period_end="2026-07-31", value="3075",
+                    first_stored="2026-09-10"),
+        observation(zip_code="02139", period_end="2026-07-31", value="3050",
+                    first_stored="2026-08-12"),
+    ])},
+    "home_value_forecast": {"2026.snappy.parquet": year_file([
+        forecast(zip_code="02139", period_end="2026-09-30", value="0.4",
+                 base_date="2026-08-31", first_stored="2026-09-11"),
+    ], FORECAST_COLUMNS)},
+}
+
+
+def _housing_paths(spark, tmp_path, feeds=HOUSING_FILES, named=True):
+    """The tables written for DAY, with the housing feeds in ``feeds``, {feed:
+    {file name: body}}, served from the stub's bucket. With ``named`` False no
+    feed is named, as when env.sh names none."""
+    triples = spark.createDataFrame(
+        TRIPLES, "subject string, predicate string, object string"
+    )
+    objects = {}
+    for feed, files in feeds.items():
+        objects.update(feed_objects(f"{HOUSING_PREFIX}/feed={feed}", files))
+    folders = [f"s3a://b/{HOUSING_PREFIX}/feed={feed}/" for feed in feeds]
+    config = _config(
+        tmp_path, housing_prefixes=",".join(folders) if named else "",
+    )
+    client = housing_client(objects)
+    return write_query_tables(spark, triples, config, s3_client=client), config
+
+
+def _housing_table(tmp_path):
+    """read_housing's table of HOUSING_FILES, read from local folders."""
+    folders = [
+        write_feed(tmp_path / "feeds", feed, files)
+        for feed, files in HOUSING_FILES.items()
+    ]
+    return read_housing(folders, DAY)
+
+
+def _housing_rows(path):
+    """The rows of the partition's one Parquet file, in the file's order."""
+    import glob
+
+    import pyarrow.parquet as pq
+
+    (part,) = glob.glob(f"{path}/*.parquet")
+    return pq.ParquetFile(part).read().to_pylist()
+
+
+def _arrow_switches(spark):
+    return {name: spark.conf.get(name, None) for name in ARROW_SWITCHES}
+
+
+def _warnings(caplog):
+    return [
+        record.getMessage() for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+
+
+def test_a_days_housing_rows_are_one_file_sorted_as_the_reader_sorts_them(
+    spark, tmp_path,
+):
+    paths, config = _housing_paths(spark, tmp_path)
+
+    assert paths["housing"] == table_path(
+        config.query_tables_path, "housing", DAY
+    )
+    assert spark.read.parquet(paths["housing"]).dtypes == HOUSING_DTYPES
+    rows = _housing_rows(paths["housing"])
+    assert [
+        (row["feed"], row["zip_code"], row["period_end"], row["value"])
+        for row in rows
+    ] == [
+        ("home_value_forecast", "02139", date(2026, 9, 30), 0.4),
+        ("rent", "02139", date(2026, 7, 31), 3050.0),
+        ("rent", "02139", date(2026, 8, 31), 3100.0),
+        ("rent", "02140", date(2026, 8, 31), 2950.0),
+    ]
+    assert rows[0] == {
+        "feed": "home_value_forecast", "zip_code": "02139",
+        "region_id": "61000", "state": "MA", "county": "Middlesex County",
+        "city": "Cambridge", "metro": "Boston-Cambridge-Newton, MA-NH",
+        "period_end": date(2026, 9, 30), "value": 0.4,
+        "first_stored": date(2026, 9, 11), "base_date": date(2026, 8, 31),
+    }
+    assert (rows[2]["metro"], rows[2]["city"], rows[2]["base_date"]) == (
+        None, None, None,
+    )
+
+
+def test_housing_files_with_no_rows_write_an_empty_partition(spark, tmp_path):
+    """The feeds were read and held no rows. The partition is written anyway:
+    it is what says they were read."""
+    paths, _ = _housing_paths(
+        spark, tmp_path, {"rent": {"2026.snappy.parquet": year_file([])}}
+    )
+
+    table = spark.read.parquet(paths["housing"])
+    assert table.dtypes == HOUSING_DTYPES
+    assert table.count() == 0
+
+
+@pytest.mark.parametrize("case", ["no feeds named", "no files", "unreadable"])
+def test_no_housing_partition_when_no_feed_was_read(spark, tmp_path, case):
+    feeds = {
+        "no feeds named": HOUSING_FILES,
+        "no files": {"rent": {"_last_modified.txt": b"2026-09-11"}},
+        "unreadable": {"rent": {"2026.snappy.parquet": b"not parquet"}},
+    }[case]
+    paths, config = _housing_paths(
+        spark, tmp_path, feeds, named=case != "no feeds named"
+    )
+
+    assert "housing" not in paths
+    assert not os.path.exists(
+        table_path(config.query_tables_path, "housing", DAY)
+    )
+    assert paths["nodes"], "the other tables are written all the same"
+
+
+def test_reading_the_housing_feeds_changes_no_other_table(spark, tmp_path):
+    """No node, edge or triple comes from the feeds, so every other table and
+    the store are the same with them as without them."""
+    with_feeds, _ = _housing_paths(spark, tmp_path / "with")
+    without, _ = _housing_paths(spark, tmp_path / "without", named=False)
+
+    assert set(with_feeds) ^ set(without) == {"housing"}
+    for table in ("nodes", "edges", "edge_types", "facts", "entities", "snapshots"):
+        compared = [
+            sorted(map(str, spark.read.parquet(paths[table]).collect()))
+            for paths in (with_feeds, without)
+        ]
+        assert compared[0] == compared[1], table
+    assert _store_triples(with_feeds["graph"]) == _store_triples(without["graph"])
+
+
+def test_housing_rows_in_several_pieces_move_as_arrow_with_their_nones(
+    spark, tmp_path, caplog,
+):
+    """read_housing hands over its columns in several pieces: one per file,
+    and more once a repeated period is dropped. Spark cannot move a column in
+    more than one piece as Arrow, and its own fallback then sent pandas' NaN
+    for a missing name as the text "NaN". Joined into one piece first, the
+    rows move as Arrow, and a missing name stays none."""
+    table = _housing_table(tmp_path)
+    assert table["metro"].num_chunks > 1, "the case this test is about"
+
+    with caplog.at_level(logging.WARNING, logger="build_graph"):
+        path = write_housing(spark, table, str(tmp_path / "tables"), DAY)
+
+    assert not [
+        message for message in _warnings(caplog)
+        if message.startswith("Could not move")
+    ]
+    rows = _housing_rows(path)
+    assert rows == table.to_pylist()
+    assert (rows[2]["metro"], rows[2]["city"]) == (None, None)
+    names = ("region_id", "state", "county", "city", "metro")
+    assert "NaN" not in {row[name] for row in rows for name in names}
+
+
+@pytest.mark.filterwarnings("ignore:createDataFrame attempted Arrow optimization")
+def test_housing_rows_go_as_rows_with_real_nones_when_arrow_fails(
+    spark, tmp_path, caplog, monkeypatch,
+):
+    """Spark's own fallback is off for the call, so a failure on the Arrow
+    route reaches the writer, which says so and sends the rows from the Arrow
+    table, nones and all. Were the fallback on, Spark would send the pandas
+    frame as rows instead, missing names as "NaN", and nothing would say so."""
+    table = _housing_table(tmp_path)
+    before = _arrow_switches(spark)
+
+    def arrow_fails(*args, **kwargs):
+        raise RuntimeError("no Arrow today")
+
+    monkeypatch.setattr(spark, "_create_from_pandas_with_arrow", arrow_fails)
+    with caplog.at_level(logging.WARNING, logger="build_graph"):
+        path = write_housing(spark, table, str(tmp_path / "tables"), DAY)
+
+    assert _warnings(caplog) == [
+        f"Could not move {table.num_rows} rows into Spark as Arrow "
+        "(RuntimeError: no Arrow today); moving them as rows instead"
+    ]
+    rows = _housing_rows(path)
+    assert rows == table.to_pylist()
+    assert (rows[2]["metro"], rows[2]["city"]) == (None, None)
+    assert _arrow_switches(spark) == before
+
+
+@pytest.mark.parametrize("before", [
+    {},
+    {ARROW_SWITCHES[0]: "false", ARROW_SWITCHES[1]: "true"},
+    {ARROW_SWITCHES[0]: "false"},
+], ids=["both unset", "both set", "one set"])
+def test_writing_housing_leaves_sparks_arrow_switches_as_they_were(
+    spark, tmp_path, before,
+):
+    """The writer turns Arrow on and Spark's fallback off for its one call.
+    The rest of the job runs with them as they were, set or unset."""
+    saved = _arrow_switches(spark)
+    try:
+        for name in ARROW_SWITCHES:
+            if name in before:
+                spark.conf.set(name, before[name])
+            else:
+                spark.conf.unset(name)
+
+        write_housing(
+            spark, _housing_table(tmp_path), str(tmp_path / "tables"), DAY
+        )
+
+        assert _arrow_switches(spark) == {
+            name: before.get(name) for name in ARROW_SWITCHES
+        }
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                spark.conf.unset(name)
+            else:
+                spark.conf.set(name, value)
+
+
+# A cluster's scheduler will not send an executor a task bigger than
+# spark.rpc.message.maxSize, 128 MB by default. The local[*] session the tests
+# above share never sends a task anywhere, so it cannot see this. local-cluster
+# runs a master, a worker and an executor of its own, as the nightly's cluster
+# does, here with the cap cut to 1 MB so a small table shows what a full day
+# would do.
+_CLUSTER_WRITE = """
+import sys
+
+import pyarrow.parquet as pq
+from pyspark.sql import SparkSession
+
+from spark_jobs.graph.tables import write_housing
+
+source, root, day = sys.argv[1:4]
+spark = (
+    SparkSession.builder.master("local-cluster[1,2,1024]")
+    .config("spark.rpc.message.maxSize", "1")
+    .config("spark.default.parallelism", "16")
+    .config("spark.ui.enabled", "false")
+    .getOrCreate()
+)
+try:
+    print(write_housing(spark, pq.read_table(source), root, day))
+finally:
+    spark.stop()
+"""
+
+
+def test_a_days_housing_rows_never_travel_in_one_task(tmp_path):
+    """Handed to Spark, the rows sit in slices on the driver. Gathered into
+    one partition there, every slice went to the one task that wrote the
+    file: 60,000 rows made a task of 11.4 MB, so a December day's 2.87
+    million would be far past the cap. Shuffled first, each slice travels in
+    a task of its own, and the file still holds the rows in the reader's
+    order."""
+    import pyarrow.parquet as pq
+
+    # 1,667 ZIP codes with twelve months each, one row in seven in no metro.
+    rows = [
+        observation(
+            zip_code=f"{index // 12:05d}",
+            period_end=f"2026-{index % 12 + 1:02d}-28",
+            value=str(index),
+            metro="" if index % 7 == 0 else "Boston-Cambridge-Newton, MA-NH",
+        )
+        for index in range(20_000)
+    ]
+    folder = write_feed(tmp_path / "feeds", "rent", {
+        "2026.snappy.parquet": year_file(rows),
+    })
+    table = read_housing([folder], DAY)
+    source = tmp_path / "table.parquet"
+    pq.write_table(table, source)
+
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    env = {name: value for name, value in os.environ.items() if name != "SPARK_HOME"}
+    # An empty conf dir, as bin/run_tests.sh uses: the box's own Spark conf
+    # would bring the GPU plugin into a session that has no GPU to give it.
+    env["SPARK_CONF_DIR"] = str(conf)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO_ROOT), env.get("PYTHONPATH")])
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _CLUSTER_WRITE, str(source),
+         str(tmp_path / "tables"), DAY],
+        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=300,
+    )
+
+    # The traceback's head says why; Spark's own lines come before it, and the
+    # JVM's stack after.
+    assert done.returncode == 0, done.stderr[max(done.stderr.find("Traceback"), 0):][:3000]
+    path = done.stdout.strip().splitlines()[-1]
+    assert _housing_rows(path) == table.to_pylist()
 
 
 # ======================================================================
