@@ -12,6 +12,9 @@ The fixture paths carry no ``day=`` partition, so these runs state
 ``--source_data_day``. That is the same path an operator takes when rebuilding a
 day from an archive laid out some other way.
 
+The shared run also reads the housing feeds' fixtures, which no triple comes
+from, so the checks below hold with a feed table written beside the rest.
+
 Marked ``e2e``: heavy, excluded from the fast suite, run with ``-m e2e``.
 """
 
@@ -28,6 +31,7 @@ pytestmark = pytest.mark.e2e
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "e2e"
 TURTLE_PARQUET = FIXTURES / "turtle_parquet"
+HOUSING = FIXTURES / "housing"
 
 DAY = "2099-01-02"
 TABLES = ("nodes", "edges", "edge_types", "facts", "entities", "snapshots")
@@ -43,6 +47,13 @@ def _source_paths():
     dirs = sorted({str(p.parent) for p in TURTLE_PARQUET.rglob("*.parquet")})
     assert dirs, f"no turtle-parquet fixtures under {TURTLE_PARQUET}"
     return ",".join(dirs)
+
+
+def _housing_folders():
+    """One folder per housing feed, as --housing_prefixes takes them."""
+    folders = sorted(str(path) for path in HOUSING.glob("feed=*"))
+    assert folders, f"no housing fixtures under {HOUSING}"
+    return ",".join(folders)
 
 
 def _config(tmp_path, **overrides):
@@ -98,11 +109,12 @@ def _count(spark, config, table):
 
 @pytest.fixture(scope="module")
 def run(spark, tmp_path_factory):
-    """One real full-pipeline run, shared by the assertions below."""
+    """One real full-pipeline run, shared by the assertions below, with the
+    housing feeds' fixtures as its housing folders."""
     from spark_jobs.build_graph import execute_full_pipeline
 
     tmp_path = tmp_path_factory.mktemp("query-tables-e2e")
-    config = _config(tmp_path)
+    config = _config(tmp_path, housing_prefixes=_housing_folders())
     result = execute_full_pipeline(config, spark, s3_client=None)
     return config, result
 
@@ -118,6 +130,23 @@ def test_a_default_run_writes_every_table_and_the_store(run):
 
     # And the run reports them, so the manifest and index can name them.
     assert set(result["query_tables"]) >= set(TABLES) | {"graph"}
+
+
+def test_housing_holds_the_rows_the_reader_read_for_the_day(spark, run):
+    """Read on the driver from the feeds' folders and written beside the other
+    tables, in the reader's order. The day is in 2099, so each feed reads its
+    newest file, the forecast its 2027 one."""
+    from spark_jobs.graph.housing import read_housing
+
+    config, result = run
+    assert result["query_tables"]["housing"] == table_path(
+        config.query_tables_path, "housing", DAY
+    )
+    expected = read_housing(config.housing_prefixes, DAY).to_pylist()
+    assert {row["feed"] for row in expected} == {
+        path.name[len("feed="):] for path in HOUSING.glob("feed=*")
+    }
+    assert [row.asDict() for row in _rows(spark, config, "housing")] == expected
 
 
 def test_the_graph_schema_names_the_day_its_tables_are_under(run):
