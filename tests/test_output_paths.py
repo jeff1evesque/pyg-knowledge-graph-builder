@@ -8,12 +8,14 @@ directory gives it nothing.
 
 Pure Python: runs under ``pytest -m "not e2e"`` with no Spark fixture.
 """
+import sys
 from pathlib import Path
 
 import pytest
 
 from spark_jobs.graph.config import (
     JobConfig,
+    parse_args,
     period_partition,
     resolve_pyg_only_day,
     source_data_day,
@@ -315,6 +317,37 @@ def test_the_minute_feeds_location_reaches_the_config():
     # Unset is no minute_quotes table, not a failure.
     unset = _config()
     assert (unset.minute_quotes_bucket, unset.minute_quotes_prefix) == ("", "")
+
+
+def test_the_housing_feeds_reach_the_config_as_a_list():
+    """One folder a feed, comma-separated as env.sh writes them. Spaces around
+    a folder and empty entries are dropped, so a trailing comma names no feed."""
+    c = _config(
+        housing_prefixes=" s3a://b/raw/housing/feed=rent/ ,,"
+        "s3a://b/raw/housing/feed=home_value/, ",
+    )
+    assert c.housing_prefixes == [
+        "s3a://b/raw/housing/feed=rent/",
+        "s3a://b/raw/housing/feed=home_value/",
+    ]
+
+    # Unset is no housing table, not a failure.
+    assert _config().housing_prefixes == []
+    assert _config(housing_prefixes="").housing_prefixes == []
+
+
+def test_the_job_takes_the_housing_feeds_on_its_command_line(monkeypatch):
+    """The notebook passes them as --housing_prefixes, so the job's own parser
+    has to know the flag, or the job stops on an unknown argument."""
+    monkeypatch.setattr(sys, "argv", [
+        "build_graph.py", "--mode", "enrichment_only",
+        "--source_paths", "/data/raw/sec", "--local_work_dir", "/work",
+        "--time_period", "2024-12",
+        "--housing_prefixes", "/data/feed=rent/, /data/feed=home_value/",
+    ])
+    assert parse_args().housing_prefixes == [
+        "/data/feed=rent/", "/data/feed=home_value/",
+    ]
 
 
 # ======================================================================

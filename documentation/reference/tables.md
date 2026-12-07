@@ -1,10 +1,10 @@
 # Query Tables
 
-The query tables are the part of a run meant for looking things up: nine Parquet
+The query tables are the part of a run meant for looking things up: ten Parquet
 tables and a triple store for each day, holding the enriched data's nodes,
 edges and values under their names and URIs, the day's stock splits, the SEC
-numbers filed that day, and the index constituents' quotes for every minute of
-the trading day. SQL, SPARQL and an LLM's retrieval
+numbers filed that day, the index constituents' quotes for every minute of
+the trading day, and each ZIP code's housing market figures. SQL, SPARQL and an LLM's retrieval
 step can all read them. [Questions the tables answer](questions.md) shows what
 they answer, and [Using the tables with an LLM](llm.md) shows retrieval.
 
@@ -33,6 +33,7 @@ on by default, and switched off with `--enable_query_tables false`.
 | `splits/` | the day's stock splits, one row per split | <0.01 GB |
 | `companyfacts/` | the SEC numbers filed that day, one row per number | <0.01 GB |
 | `minute_quotes/` | the index constituents' quotes, one row per stock per minute | ~0.01 GB, from a synthetic day |
+| `housing/` | each ZIP code's housing market figures, one row per feed, ZIP code and period | ~0.01 GB, by December |
 
 ## A day at a time, kept for a year
 
@@ -74,6 +75,7 @@ whatever a second rule said.
 ├── splits/day=2026-09-10/
 ├── companyfacts/day=2026-09-10/
 ├── minute_quotes/day=2026-09-10/
+├── housing/day=2026-09-10/
 └── graph/day=2026-09-10/
 ```
 
@@ -107,7 +109,7 @@ following as the contract:
 | `tables_started` | when the run began writing the day's tables, in UTC, as `YYYY-MM-DDTHH:MM:SSZ`. Present only when the run recorded it |
 | `tables_finished` | when the run had written the last of them, in the same form and on the same terms. A run writes the tables before it builds its `.pt`, so both come before the `.pt`'s [`build_timestamp`](outputs.md#which-date-is-which), and both come before `published` |
 | `published` | when the upload that finished the day started, in UTC, as `YYYY-MM-DDTHH:MM:SSZ`. It is not when the tables were written, which is `tables_finished`. The day became readable later, once that upload was checked and the marker went up |
-| `sources` | the name of every source whose data the day's tables hold, sorted. It has each source the run read, which for a run of all five is `bls`, `market`, `noaa`, `rates` and `sec`, and `sec-companyfacts` beside `sec` when the run read the [SEC company facts snapshot](sources.md#sec-company-facts). `rates` is one name for all seven [rate feeds](sources.md#interest-rates). It has `stock-split` when the day has a [`splits/`](#splits) partition, `sec-companyfacts` when it has a [`companyfacts/`](#companyfacts) partition, and `minute-quotes` when it has a [`minute_quotes/`](#minute_quotes) partition, even an empty one. None of these feeds is a source of the graph, but their rows are in the tables. A feed read into a table of its own later is listed the same way, by its name |
+| `sources` | the name of every source whose data the day's tables hold, sorted. It has each source the run read, which for a run of all five is `bls`, `market`, `noaa`, `rates` and `sec`, and `sec-companyfacts` beside `sec` when the run read the [SEC company facts snapshot](sources.md#sec-company-facts). `rates` is one name for all seven [rate feeds](sources.md#interest-rates). It has `stock-split` when the day has a [`splits/`](#splits) partition, `sec-companyfacts` when it has a [`companyfacts/`](#companyfacts) partition, `minute-quotes` when it has a [`minute_quotes/`](#minute_quotes) partition, and `housing` when it has a [`housing/`](#housing) partition, even an empty one. None of these feeds is a source of the graph, but their rows are in the tables. A feed read into a table of its own later is listed the same way, by its name |
 | `market_coverage` | how complete the day's market data was: `snapshots`, how many the day has, and `stocks` and `stocks_with_options`, the stocks and the stocks with an option quoted in the thinnest of them. Counts, not a verdict: a partial day publishes like any other, and this is where it shows. Present only when the run read a market source and recorded its coverage. The run's [`graph_schema.json`](outputs.md#what-the-graph-is-made-of) has every snapshot's counts |
 | written | once and last, after every table of the day; never rewritten |
 
@@ -452,6 +454,96 @@ queries.
 - **It starts on the first day a run reads the feed.** Days before the feed
   began are not filled in.
 
+### `housing/`
+
+`(feed, zip_code, region_id, state, county, city, metro, period_end, value,
+first_stored, base_date)`, one row for each figure the twelve housing feeds give
+a ZIP code for a month or a week, sorted by feed, ZIP code, period and
+`base_date`. It is read from the feeds' yearly Parquet files and not built from
+the triples, so no row of it is in `nodes/`, `edges/`, `facts/`, `entities/`,
+`graph/` or the `.pt`. [Housing market feeds](sources.md#housing-market-feeds)
+describes the feeds, and
+[Questions the tables answer](questions.md#one-zip-code-through-the-year) has
+the queries.
+
+`feed` says what `value` is. Every feed covers single-family homes and condos,
+and `rent` apartments too:
+
+| `feed` | Period | `value` |
+|---|---|---|
+| `home_value` | month | the typical value of a home in the middle third of values, in dollars |
+| `home_value_forecast` | month | the forecast change in `home_value` from `base_date` to `period_end`, in percent |
+| `rent` | month | the typical rent of a house, condo or apartment, in dollars a month |
+| `sale_price` | month | the median sale price, in dollars |
+| `asking_price` | month | the median asking price of the homes listed for sale, in dollars |
+| `asking_price_weekly` | week | the same, by week |
+| `for_sale` | month | how many homes were listed for sale |
+| `for_sale_weekly` | week | the same, by week |
+| `new_listings` | month | how many homes were newly listed |
+| `price_cuts` | month | the share of listed homes whose price was cut, from 0 to 1 |
+| `price_cuts_weekly` | week | the same, by week |
+| `days_to_pending` | month | the median number of days from listing to a pending sale |
+
+- **`zip_code` is text, with its leading zeros:** `02139`. Upstream writes it
+  that way, and the run pads a shorter one with zeros, so every feed's ZIP codes
+  match. 29,855 ZIP codes are in at least one feed. Not every feed covers every
+  ZIP code: `home_value` covers 29,820 and `days_to_pending` 3,579, and a ZIP
+  code a feed leaves out has no rows in it.
+- **`period_end` is the period's last day.** A month is dated by its last day,
+  `2026-10-31`, and a week by the Saturday it ends on, `2026-11-21`. The monthly
+  feeds line up on it, and so do the weekly ones, but a week does not line up
+  with a month.
+- **A day holds the whole year so far.** Every day reads each feed's file for
+  the day's year again, so its table repeats every period the files held that
+  night, and the next day's adds what upstream stored since. On 2026-12-06 that
+  was January to October for the monthly feeds, to September for `sale_price`,
+  and the weeks to 2026-11-21. From January to March a day reads last year's
+  file too, and holds last year's periods as well. So the newest day is enough
+  for this year. A query across days sees each figure once per day. Keep each
+  from its newest day, as
+  [Written every day, deduplicated on read](#written-every-day-deduplicated-on-read)
+  does for a URI, with `feed`, `zip_code`, `period_end` and `base_date` in place
+  of `uri`.
+- **Only the forecast has a `base_date`.** It is the month the forecast was
+  made, dated by its last day, and `home_value_forecast` has a row for one,
+  three and twelve months after it. Upstream files each row under the year it
+  forecasts, so a day reads next year's file too, when there is one. On
+  2026-12-04 the table held one forecast, made in October 2026: `base_date`
+  2026-10-31, and `period_end` 2026-11-30, 2027-01-31 and 2027-10-31. Every other
+  row's `base_date` is null.
+- **A day holds periods after it.** A forecast is always about later periods.
+  And a day built well after it, as a rebuilt day is, reads the files as they
+  are then, so it holds every feed's later periods too. To read a day as it
+  stood, keep the rows whose `period_end` is on or before the day, and keep a
+  forecast by its `base_date`. Even then, a rebuilt day keeps figures that came
+  out after it: a month's figures come out weeks after it ends, and on
+  2026-12-06 the newest month was October. `first_stored` is the day upstream
+  first stored a row, but it only tells from 2026-12-03 on: every row in the
+  2026 files was first stored that day.
+- **A name upstream left empty is null.** `metro` is null for a ZIP code outside
+  any metro: 6,248 of the 29,820 in `home_value`. `city` is null on 528 rows.
+  `state` is the two-letter code, such as `MA`, and `region_id` is upstream's own
+  id for the ZIP code, as text.
+- **Each figure once.** When upstream has stored a figure twice, for the same
+  feed, ZIP code, period and `base_date`, the row stored first is kept, since
+  upstream never replaces a stored value, and the run logs how many it dropped. A
+  row with no ZIP code, no period end or no number is skipped and counted in the
+  log. Neither happened on 2026-12-04.
+- **A day with no `housing/` partition was not read:** no feeds were set, or
+  none could be read. A feed with no file for the day's year or before, or a file
+  that cannot be read, is left out and the other feeds are kept, so a day can
+  hold fewer than twelve. The run's log says which. An empty partition means the
+  files were read and held no rows.
+- **One file a day, sorted by feed and ZIP code.** Its row groups hold about
+  9,000 rows each, and their min and max let a reader after one ZIP code skip
+  most of them: 297 of the 313 on 2026-12-04, a day of 2,869,869 rows in
+  11.5 MB. The three weekly feeds are 63% of the rows and about 4 MB.
+- **No older history.** Upstream's files go back to 1996 for `home_value`, and
+  to 2008 or later for the others. A day reads its own year's files, and last
+  year's only from January to March, so earlier years are in no day's table.
+- **Nothing of it reaches the `.pt`.** The feeds become no node type, so the
+  `.pt`'s class list and its `contract_digest` are the same with them or without.
+
 ### `graph/`
 
 The non-snapshot subgraph as a [pyoxigraph](https://pyoxigraph.readthedocs.io/)
@@ -555,10 +647,10 @@ is here, so the sections above describe the tables alone.
   as a form type, a PPI item code, an 8-K item number or an XBRL concept name,
   is never a number either, but the `.pt` encodes it as a label: Form 4 and
   Form 144 are two forms, not two amounts.
-- **Splits, the company facts history and the minute quotes.** `splits/`,
-  `companyfacts/` and `minute_quotes/` are in no `.pt`, and not in `graph/`.
-  They are read from their feeds rather than built from the triples, so a run's
-  graph is the same whether or not it read them.
+- **Splits, the company facts history, the minute quotes and housing.**
+  `splits/`, `companyfacts/`, `minute_quotes/` and `housing/` are in no `.pt`,
+  and not in `graph/`. They are read from their feeds rather than built from the
+  triples, so a run's graph is the same whether or not it read them.
 - **Feature vectors stay in the `.pt`.** The dense node feature matrix is
   38.16 GB for the dominant type, of which 183 of 1024 dimensions vary per row.
 - **Retention.** A run, with its `.pt`, is kept 21 days; each day of tables is

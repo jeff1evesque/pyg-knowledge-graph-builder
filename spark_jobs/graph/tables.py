@@ -6,7 +6,7 @@ about 95 GB, none of it filterable by ticker, by date or by meaning, and the
 graph's structure only recoverable by unpickling a 42 GB blob. These tables are
 the same data in shapes something can query, at roughly 2.5% of the size.
 
-Nine tables and a triple store:
+Ten tables and a triple store:
 
     nodes/        (node_type, node_id, uri)
     edges/        (src_type, src_id, relation, dst_type, dst_id)
@@ -19,6 +19,8 @@ Nine tables and a triple store:
                   history (companyfacts.py)
     minute_quotes/ the constituents' quotes, one row per stock per minute,
                   read from the minute feed (minute_quotes.py)
+    housing/      each ZIP code's housing figures by month or week, read from
+                  the housing feeds' yearly files (housing.py)
     graph/        the non-snapshot subgraph as a triple store (graph_store.py)
 
 Three things about them are deliberate and easy to get wrong:
@@ -77,6 +79,8 @@ from pyspark.sql import functions as F
 from spark_jobs.graph.companyfacts import read_companyfacts
 from spark_jobs.graph.config import JobConfig
 from spark_jobs.graph.graph_store import write_graph_store
+from spark_jobs.graph.housing import KEY as HOUSING_KEY
+from spark_jobs.graph.housing import read_housing
 from spark_jobs.graph.minute_quotes import read_minute_quotes
 from spark_jobs.graph.splits import read_splits
 from spark_jobs.pyg_builder.naming import (
@@ -913,6 +917,98 @@ def write_minute_quotes(
     )
 
 
+# In housing.COLUMNS order, which read_housing's table follows.
+HOUSING_SCHEMA = (
+    "feed string, zip_code string, region_id string, state string, "
+    "county string, city string, metro string, period_end date, "
+    "value double, first_stored date, base_date date"
+)
+
+# The Parquet writer's row group size for housing/, as for minute_quotes/: a
+# reader after one feed and ZIP code skips the row groups whose min and max
+# leave it out. A December day of 2.87 million rows wrote 11.5 MB.
+HOUSING_ROW_GROUP_BYTES = 1024 * 1024
+
+# Spark's switches for moving pandas data to the JVM as Arrow, and for falling
+# back to rows when it cannot.
+_ARROW_TRANSFER = "spark.sql.execution.arrow.pyspark.enabled"
+_ARROW_FALLBACK = "spark.sql.execution.arrow.pyspark.fallback.enabled"
+
+
+def _frame_from_arrow(spark: SparkSession, table, schema: str) -> DataFrame:
+    """A Spark frame holding a pyarrow Table's rows, in the table's order.
+
+    Moved as Arrow batches rather than one Python object per row: for a
+    December day's 2.87 million housing rows that took 1.5 s and 1.3 GB of
+    driver memory, against 23 s and 4.1 GB as rows. The Arrow switch is off
+    for the rest of the job (bin/submit_spark_job.sh, PYSPARK_ARROW_ENABLED),
+    so it is turned on for this one call and put back as it was.
+
+    Each column is joined into one piece first. pandas keeps a text column's
+    Arrow pieces as they are, and Spark cannot move a column in more than one
+    piece as Arrow.
+
+    Spark's own fallback is turned off for the call too. It sends the pandas
+    frame as rows, and pandas marks a missing text as NaN, which arrived as
+    the text "NaN": 305,652 metros on a December day. When Arrow fails, the
+    rows go from the Arrow table instead, the slow way, with every none kept.
+    """
+    if table.num_rows == 0:
+        return spark.createDataFrame([], schema)
+    conf = spark.conf
+    previous = {name: conf.get(name, None) for name in (_ARROW_TRANSFER, _ARROW_FALLBACK)}
+    conf.set(_ARROW_TRANSFER, "true")
+    conf.set(_ARROW_FALLBACK, "false")
+    try:
+        try:
+            return spark.createDataFrame(
+                table.combine_chunks().to_pandas(), schema
+            )
+        except Exception as e:  # whatever Arrow raised, the rows still go
+            logger.warning(
+                f"Could not move {table.num_rows:,} rows into Spark as Arrow "
+                f"({type(e).__name__}: {e}); moving them as rows instead"
+            )
+            return spark.createDataFrame(
+                [tuple(row.values()) for row in table.to_pylist()], schema
+            )
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                conf.unset(name)
+            else:
+                conf.set(name, value)
+
+
+def write_housing(spark: SparkSession, table, root: str, day: str) -> str:
+    """The housing feeds' rows, as ``read_housing`` returned them: sorted by
+    feed, ZIP code, period and forecast date.
+
+    Written even when there are none, as ``splits/`` is. A day with no
+    partition is a day no feed was read.
+    """
+    # One file, in the reader's order, but not by coalesce(1) as the tables
+    # above. Handed to Spark, the rows sit in slices on the driver, and
+    # coalesce(1) sends every slice to the one task that writes the file:
+    # 60,000 rows made a task of 11.4 MB. A cluster will not send a task past
+    # spark.rpc.message.maxSize, 128 MB by default, and a December day's 2.87
+    # million rows would be far past it. One shuffle sends each slice in a
+    # task of its own. The sort then puts the rows back in the reader's order:
+    # read_housing keeps one row per key, so the key alone fixes the order,
+    # and a row with no forecast date sorts after one with, as it does there.
+    frame = (
+        _frame_from_arrow(spark, table, HOUSING_SCHEMA)
+        .repartition(1)
+        .sortWithinPartitions(
+            *[F.col(name).asc_nulls_last() for name in HOUSING_KEY]
+        )
+    )
+    return _write(
+        frame, root, "housing", day,
+        {"parquet.block.size": str(HOUSING_ROW_GROUP_BYTES)},
+    )
+
+
 # ============================================
 # The whole set
 # ============================================
@@ -956,7 +1052,7 @@ def write_query_tables(
     map's ``started`` and ``finished`` bracket the writes.
 
     ``s3_client`` is for the reads of the split feed, the company facts
-    history and the minute feed, and tests pass a stub.
+    history, the minute feed and the housing feeds, and tests pass a stub.
     """
     if not config.enable_query_tables:
         logger.info("Query tables disabled (--enable_query_tables false)")
@@ -1098,6 +1194,12 @@ def write_query_tables(
     )
     if minutes is not None:
         written["minute_quotes"] = write_minute_quotes(spark, minutes, root, day)
+
+    # And the housing feeds. None means no feed was read, which read_housing
+    # has already logged.
+    housing = read_housing(config.housing_prefixes, day, s3_client)
+    if housing is not None:
+        written["housing"] = write_housing(spark, housing, root, day)
     finished = _utc_stamp()
 
     logger.info(

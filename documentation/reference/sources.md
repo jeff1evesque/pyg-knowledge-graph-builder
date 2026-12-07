@@ -252,7 +252,9 @@ the constituents list is read, so it never enters the triples or the `.pt`. The
 SEC company facts history is read the same way, into
 [`companyfacts/`](tables.md#companyfacts), and so is the one-minute quote feed,
 the index constituents' quotes for every minute of the trading day, into
-[`minute_quotes/`](tables.md#minute_quotes).
+[`minute_quotes/`](tables.md#minute_quotes). So are the twelve
+[housing market feeds](#housing-market-feeds), each ZIP code's figures by month
+or by week, into [`housing/`](tables.md#housing).
 
 > **Measured volume:** one four-source day loads **322.7M triples** and enriches
 > to **421.4M**. Market is 99.5% of that; BLS 1.3M, SEC 198K, NOAA 143K.
@@ -484,6 +486,74 @@ The source's namespaces take hashed ontology-source slots and bring no relation
 fragments, so registering it leaves `contract_digest` unchanged. A run that read
 the feeds lists `rates` in its `sources`, and a `.pt` without the rate types
 leaves it out of `sources_in_graph`; see [Outputs](outputs.md).
+
+### Housing market feeds
+
+Twelve housing market feeds give each ZIP code's figures by month or by week:
+home values and their forecast, rents, sale and asking prices, the homes for
+sale, new listings, price cuts and the days to a pending sale. They are not a
+source. A run reads their plain Parquet columns on the driver into the
+[`housing/`](tables.md#housing) query table, as it reads the SEC company facts
+history, so none of their rows becomes a triple, a node or part of the `.pt`.
+
+Each feed is a folder of one Parquet file per year, `feed=<feed>/<year>.snappy.parquet`,
+and each row is one ZIP code's figure for one month or one week, filed under
+the year of the period it is for:
+
+| Feed | Period | Files | Rows in the 2026 file | ZIP codes |
+|---|---|---|---|---|
+| `home_value` | month | 1996 to 2026 | 295,320 | 29,820 |
+| `home_value_forecast` | month | 2026 and 2027 | 23,218, and 46,610 in 2027's | 23,392 |
+| `rent` | month | 2015 to 2026 | 73,117 | 8,355 |
+| `sale_price` | month | 2008 to 2026 | 35,981 | 4,673 |
+| `asking_price` | month | 2018 to 2026 | 123,218 | 13,604 |
+| `asking_price_weekly` | week | 2018 to 2026 | 490,074 | 11,908 |
+| `for_sale` | month | 2018 to 2026 | 195,349 | 21,556 |
+| `for_sale_weekly` | week | 2018 to 2026 | 829,008 | 20,034 |
+| `new_listings` | month | 2018 to 2026 | 112,447 | 13,320 |
+| `price_cuts` | month | 2018 to 2026 | 123,500 | 13,606 |
+| `price_cuts_weekly` | week | 2018 to 2026 | 494,058 | 11,908 |
+| `days_to_pending` | month | 2018 to 2026 | 27,969 | 3,579 |
+
+The files were listed and counted on 2026-12-06, and every row in the 2026 files
+was first stored on 2026-12-03. [`housing/`](tables.md#housing) says what each
+feed's number is.
+
+**Which files a day reads.** For each feed, a day reads:
+
+- the newest file whose year is not after the day's. A feed keeps reading last
+  year's file until its first file for the new year appears, so a December
+  posted in January is still read.
+- next year's file, when there is one. Only the forecast has one: its rows are
+  filed under the year they forecast, so the forecast made in October 2026 has
+  its November row in the 2026 file and its January and October 2027 rows in the
+  2027 file.
+- from January to March, last year's file too. Say upstream stores the week
+  ending 2026-12-26 and the week ending 2027-01-02 on the same night, as it can
+  when it catches up after a gap. They land in different files, and without last
+  year's file the first would be in no day's table.
+
+The run logs which files each feed read. It downloads each file whole, 0.22 GB
+for a December day on 2026-12-06, but reads only the plain columns: the ZIP
+code and its place names, the period's end, the value, the day upstream first
+stored the row and, for the forecast, the month it was made. The Turtle beside them says the
+same things, so none of it is parsed, and upstream's record of its own fetch is
+left out.
+
+**Every day holds the whole year again.** A run reads the files whole, so every
+day's table repeats every row they hold, and a day with no new figures still
+builds, from the same files. A rebuilt past day reads the files as they are at
+the rebuild, so it holds periods after the day; [`housing/`](tables.md#housing)
+says what to keep to read a day as it stood. A day whose tables have a
+`housing/` partition lists `housing` in its
+[day marker](tables.md#the-day-marker)'s `sources`.
+
+**Nothing reaches the `.pt`.** The feeds register no source and no namespace,
+so the `.pt`'s node types, class list and `contract_digest` are what they were
+without them, and `PYG_EXCLUDE_NODE_TYPES` needs nothing for them. No ZIP code
+is linked to a BLS region, a metro or a county in the graph.
+[Running a job](../operations/running-a-job.md#the-housing-feeds) has the
+setting that names the feeds.
 
 ## Registering a source
 

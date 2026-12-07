@@ -306,6 +306,14 @@ class JobConfig:
         self.minute_quotes_bucket = args.get("minute_quotes_bucket", "") or ""
         self.minute_quotes_prefix = args.get("minute_quotes_prefix", "") or ""
 
+        # The housing feeds, read on the driver into the housing/ query table
+        # the same way: a comma-separated list of folders, one per feed, each
+        # an s3:// or s3a:// URI or a local path. None, no table.
+        raw_housing = args.get("housing_prefixes", "") or ""
+        self.housing_prefixes: List[str] = [
+            p.strip() for p in raw_housing.split(",") if p.strip()
+        ]
+
         # Source path(s)/URI(s): a single value or a comma-separated list.
         # Each entry is a local directory or an s3a:// URI, and belongs to one
         # registered source. Whitespace around each entry is stripped.
@@ -786,6 +794,15 @@ def parse_args() -> JobConfig:
         default="",
         help="Where the feed's year= folders sit in --minute_quotes_bucket. "
              "Empty is the bucket's root",
+    )
+    parser.add_argument(
+        "--housing_prefixes",
+        default="",
+        help="Comma-separated folders of the housing feeds, one per feed, each "
+             "holding one YYYY.snappy.parquet file per year: s3:// or s3a:// "
+             "URIs, or local paths. A feed is named for its folder, less a "
+             "leading feed=. Their rows become the housing/ query table. "
+             "Unset, there is no housing table",
     )
 
     parsed = parser.parse_args()

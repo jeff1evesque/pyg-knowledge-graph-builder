@@ -657,6 +657,8 @@ def save_job_manifest(
             # And for the minute_quotes/ table.
             "minute_quotes_bucket": config.minute_quotes_bucket,
             "minute_quotes_prefix": config.minute_quotes_prefix,
+            # And the folders the housing/ table was read from.
+            "housing_prefixes": config.housing_prefixes,
             "pyg_config": config.pyg_config,
             "parquet_partitions": config.parquet_partitions,
         },

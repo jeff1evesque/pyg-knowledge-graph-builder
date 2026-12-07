@@ -97,10 +97,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-# This script runs on the system python, so splits.py, companyfacts.py and
-# minute_quotes.py must import with the standard library alone.
+# This script runs on the system python, so splits.py, companyfacts.py,
+# minute_quotes.py and housing.py must import with the standard library alone.
 # tests/test_publish_run.py runs it with no packages.
-from spark_jobs.graph import companyfacts, minute_quotes, splits  # noqa: E402
+from spark_jobs.graph import companyfacts, housing, minute_quotes, splits  # noqa: E402
 
 CHECKSUMS = "checksums.json"
 INDEX = "index.json"
@@ -123,6 +123,7 @@ FEED_TABLES = {
     "splits": splits.FEED_NAME,
     "companyfacts": companyfacts.FEED_NAME,
     "minute_quotes": minute_quotes.FEED_NAME,
+    "housing": housing.FEED_NAME,
 }
 # What a day's marker carries of the job's market coverage: the day's snapshots,
 # and the stocks and stocks with options in the thinnest of them. #452
