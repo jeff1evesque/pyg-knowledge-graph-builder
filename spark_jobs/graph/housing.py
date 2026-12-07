@@ -166,14 +166,19 @@ def _rows(feed: str, raw):
         ).cast(pa.date32())
 
     figure = text("value")
+    # A number too big for a double, such as 1e999, reads as infinity: no
+    # figure either.
+    number = pc.if_else(
+        pc.match_substring_regex(figure, _NUMBER), figure, none
+    ).cast(pa.float64())
     columns = {
         "feed": pa.array([feed] * count, pa.string()),
         "zip_code": pc.utf8_lpad(text("zip_code"), width=5, padding="0"),
         **{name: text(name) for name in _NAMES},
         "period_end": day("period_end"),
         "value": pc.if_else(
-            pc.match_substring_regex(figure, _NUMBER), figure, none
-        ).cast(pa.float64()),
+            pc.is_finite(number), number, pa.scalar(None, pa.float64())
+        ),
         "first_stored": day("first_stored"),
         "base_date": day("base_date"),
     }
