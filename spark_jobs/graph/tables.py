@@ -6,7 +6,7 @@ about 95 GB, none of it filterable by ticker, by date or by meaning, and the
 graph's structure only recoverable by unpickling a 42 GB blob. These tables are
 the same data in shapes something can query, at roughly 2.5% of the size.
 
-Nine tables and a triple store:
+Ten tables and a triple store:
 
     nodes/        (node_type, node_id, uri)
     edges/        (src_type, src_id, relation, dst_type, dst_id)
@@ -19,6 +19,8 @@ Nine tables and a triple store:
                   history (companyfacts.py)
     minute_quotes/ the constituents' quotes, one row per stock per minute,
                   read from the minute feed (minute_quotes.py)
+    housing/      each ZIP code's housing figures by month or week, read from
+                  the housing feeds' yearly files (housing.py)
     graph/        the non-snapshot subgraph as a triple store (graph_store.py)
 
 Three things about them are deliberate and easy to get wrong:
@@ -77,6 +79,7 @@ from pyspark.sql import functions as F
 from spark_jobs.graph.companyfacts import read_companyfacts
 from spark_jobs.graph.config import JobConfig
 from spark_jobs.graph.graph_store import write_graph_store
+from spark_jobs.graph.housing import read_housing
 from spark_jobs.graph.minute_quotes import read_minute_quotes
 from spark_jobs.graph.splits import read_splits
 from spark_jobs.pyg_builder.naming import (
@@ -913,6 +916,61 @@ def write_minute_quotes(
     )
 
 
+# In housing.COLUMNS order, which read_housing's table follows.
+HOUSING_SCHEMA = (
+    "feed string, zip_code string, region_id string, state string, "
+    "county string, city string, metro string, period_end date, "
+    "value double, first_stored date, base_date date"
+)
+
+# The Parquet writer's row group size for housing/, as for minute_quotes/: a
+# reader after one feed and ZIP code skips the row groups whose min and max
+# leave it out. A December day of 2.87 million rows wrote 11.5 MB.
+HOUSING_ROW_GROUP_BYTES = 1024 * 1024
+
+# Spark's switch for moving pandas data to and from the JVM as Arrow.
+_ARROW_TRANSFER = "spark.sql.execution.arrow.pyspark.enabled"
+
+
+def _frame_from_arrow(spark: SparkSession, table, schema: str) -> DataFrame:
+    """A Spark frame holding a pyarrow Table's rows, in the table's order.
+
+    Moved as Arrow batches rather than one Python object per row: for a
+    December day's 2.87 million housing rows that took 1.5 s and 1.3 GB of
+    driver memory, against 23 s and 4.1 GB as rows. The switch is off for the
+    rest of the job (bin/submit_spark_job.sh, PYSPARK_ARROW_ENABLED), so it is
+    turned on for this one call and put back as it was. Spark's fallback stays
+    on, so a frame it cannot move as Arrow still arrives, the slow way.
+    """
+    if table.num_rows == 0:
+        return spark.createDataFrame([], schema)
+    conf = spark.conf
+    previous = conf.get(_ARROW_TRANSFER, None)
+    conf.set(_ARROW_TRANSFER, "true")
+    try:
+        return spark.createDataFrame(table.to_pandas(), schema)
+    finally:
+        if previous is None:
+            conf.unset(_ARROW_TRANSFER)
+        else:
+            conf.set(_ARROW_TRANSFER, previous)
+
+
+def write_housing(spark: SparkSession, table, root: str, day: str) -> str:
+    """The housing feeds' rows, as ``read_housing`` returned them: sorted by
+    feed, ZIP code, period and forecast date.
+
+    Written even when there are none, as ``splits/`` is. A day with no
+    partition is a day no feed was read.
+    """
+    # One file, already sorted.
+    frame = _frame_from_arrow(spark, table, HOUSING_SCHEMA).coalesce(1)
+    return _write(
+        frame, root, "housing", day,
+        {"parquet.block.size": str(HOUSING_ROW_GROUP_BYTES)},
+    )
+
+
 # ============================================
 # The whole set
 # ============================================
@@ -956,7 +1014,7 @@ def write_query_tables(
     map's ``started`` and ``finished`` bracket the writes.
 
     ``s3_client`` is for the reads of the split feed, the company facts
-    history and the minute feed, and tests pass a stub.
+    history, the minute feed and the housing feeds, and tests pass a stub.
     """
     if not config.enable_query_tables:
         logger.info("Query tables disabled (--enable_query_tables false)")
@@ -1098,6 +1156,12 @@ def write_query_tables(
     )
     if minutes is not None:
         written["minute_quotes"] = write_minute_quotes(spark, minutes, root, day)
+
+    # And the housing feeds. None means no feed was read, which read_housing
+    # has already logged.
+    housing = read_housing(config.housing_prefixes, day, s3_client)
+    if housing is not None:
+        written["housing"] = write_housing(spark, housing, root, day)
     finished = _utc_stamp()
 
     logger.info(
