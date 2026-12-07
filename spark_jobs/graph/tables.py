@@ -79,6 +79,7 @@ from pyspark.sql import functions as F
 from spark_jobs.graph.companyfacts import read_companyfacts
 from spark_jobs.graph.config import JobConfig
 from spark_jobs.graph.graph_store import write_graph_store
+from spark_jobs.graph.housing import KEY as HOUSING_KEY
 from spark_jobs.graph.housing import read_housing
 from spark_jobs.graph.minute_quotes import read_minute_quotes
 from spark_jobs.graph.splits import read_splits
@@ -986,8 +987,22 @@ def write_housing(spark: SparkSession, table, root: str, day: str) -> str:
     Written even when there are none, as ``splits/`` is. A day with no
     partition is a day no feed was read.
     """
-    # One file, already sorted.
-    frame = _frame_from_arrow(spark, table, HOUSING_SCHEMA).coalesce(1)
+    # One file, in the reader's order, but not by coalesce(1) as the tables
+    # above. Handed to Spark, the rows sit in slices on the driver, and
+    # coalesce(1) sends every slice to the one task that writes the file:
+    # 60,000 rows made a task of 11.4 MB. A cluster will not send a task past
+    # spark.rpc.message.maxSize, 128 MB by default, and a December day's 2.87
+    # million rows would be far past it. One shuffle sends each slice in a
+    # task of its own. The sort then puts the rows back in the reader's order:
+    # read_housing keeps one row per key, so the key alone fixes the order,
+    # and a row with no forecast date sorts after one with, as it does there.
+    frame = (
+        _frame_from_arrow(spark, table, HOUSING_SCHEMA)
+        .repartition(1)
+        .sortWithinPartitions(
+            *[F.col(name).asc_nulls_last() for name in HOUSING_KEY]
+        )
+    )
     return _write(
         frame, root, "housing", day,
         {"parquet.block.size": str(HOUSING_ROW_GROUP_BYTES)},
