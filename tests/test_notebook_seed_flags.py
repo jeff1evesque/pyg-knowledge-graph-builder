@@ -358,6 +358,37 @@ def test_the_minute_feed_is_read_from_the_variables_env_sh_sets():
 
 
 # --------------------------------------------------------------------------- #
+# The housing feeds (#482)
+# --------------------------------------------------------------------------- #
+
+HOUSING = "s3a://b/raw/housing/feed=rent/,s3a://b/raw/housing/feed=home_value/"
+
+
+@pytest.mark.parametrize("mode", ["full", "enrichment_only"])
+def test_the_seed_leg_carries_the_housing_feeds_whole(mode):
+    """One flag holding the comma list as env.sh set it. The job splits it."""
+    cmd = _submit(HOUSING_PREFIXES=HOUSING)(mode=mode, dry_run=True)["cmd"]
+    assert cmd.count("--housing_prefixes") == 1
+    assert cmd[cmd.index("--housing_prefixes") + 1] == HOUSING
+
+
+@pytest.mark.parametrize("mode", ["pyg_only", "parse_only"])
+def test_legs_that_write_no_tables_pass_no_housing_feeds(mode):
+    cmd = _submit(HOUSING_PREFIXES=HOUSING)(mode=mode, dry_run=True)["cmd"]
+    assert "--housing_prefixes" not in cmd
+
+
+def test_unset_housing_feeds_pass_no_flag():
+    cmd = _submit()(mode="full", dry_run=True)["cmd"]
+    assert "--housing_prefixes" not in cmd
+
+
+def test_the_housing_feeds_are_read_from_the_variable_env_sh_sets():
+    src = _cell("cell-02")
+    assert 'HOUSING_PREFIXES = os.environ.get("PYG_HOUSING_PREFIXES", "")' in src
+
+
+# --------------------------------------------------------------------------- #
 # The day the sources describe (#434)
 # --------------------------------------------------------------------------- #
 
