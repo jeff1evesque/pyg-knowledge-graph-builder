@@ -204,6 +204,23 @@ def test_manifest_records_where_the_minute_quotes_were_read_from(spark, tmp_path
     assert payload["config"]["minute_quotes_prefix"] == "minute-quotes"
 
 
+@pytest.mark.parametrize("folders", [
+    [],
+    ["s3a://b/raw/housing/feed=rent/", "s3a://b/raw/housing/feed=home_value/"],
+], ids=["none named", "two feeds"])
+def test_manifest_records_the_housing_feeds_folders(spark, tmp_path, folders):
+    """As for the splits: the folders only, and query_tables says whether
+    housing/ was written for the day. Kept a list, one folder a feed, so a
+    reader need not split it."""
+    work = tmp_path / "housing"
+    config = _config(str(work), mode="full")
+    config.housing_prefixes = folders
+    save_job_manifest(spark, None, config, {"mode": "full"}, 0.5)
+
+    payload = json.loads(open(_find_manifest(work), "rb").read())
+    assert payload["config"]["housing_prefixes"] == folders
+
+
 @pytest.mark.parametrize("mode", ["pyg_only", "parse_only"])
 def test_manifest_does_not_claim_a_tables_flag_the_mode_never_used(
     spark, tmp_path, mode
