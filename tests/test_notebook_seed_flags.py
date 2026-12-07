@@ -210,6 +210,7 @@ def _submit(**overrides):
         "COMPANYFACTS_HISTORY_PREFIX": "",
         "MINUTE_QUOTES_BUCKET": "",
         "MINUTE_QUOTES_PREFIX": "",
+        "HOUSING_PREFIXES": "",
         "S3_ARCHIVE_BUCKET": "",
         "DATASET": "",
         "SOURCE_DATA_DAY": "",
