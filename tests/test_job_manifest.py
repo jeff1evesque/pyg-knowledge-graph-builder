@@ -52,6 +52,7 @@ def _config(work_dir: str, mode: str = "enrichment_only") -> SimpleNamespace:
         companyfacts_history_prefix="",
         minute_quotes_bucket="",
         minute_quotes_prefix="",
+        housing_prefixes=[],
         pyg_config={},
         parquet_partitions=2,
         archive_to_s3=False,
