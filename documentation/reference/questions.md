@@ -18,7 +18,7 @@ A run publishes two different things. This page uses only the first.
 
 | | Query tables | PyG graph (`.pt`) |
 |---|---|---|
-| What it is | Nine Parquet tables and a triple store, `graph/`: the nodes, the edges between them, their values, the day's stock splits, the SEC numbers filed that day, and the index constituents' quotes for every minute of the trading day | One PyTorch Geometric `HeteroData` file: a matrix of numbers per node type, and each edge as a pair of row numbers |
+| What it is | Ten Parquet tables and a triple store, `graph/`: the nodes, the edges between them, their values, the day's stock splits, the SEC numbers filed that day, the index constituents' quotes for every minute of the trading day, and each ZIP code's housing market figures | One PyTorch Geometric `HeteroData` file: a matrix of numbers per node type, and each edge as a pair of row numbers |
 | What it is for | Looking things up and answering questions: SQL, SPARQL, or retrieval for an LLM | Training and running a graph neural network |
 | Names, text and dates | Yes. Every row carries a URI, and `facts/`, `entities/` and `snapshots/` carry the values | No. A row is a position, and `node_index/` says which entity it is |
 | Where | `<PYG_TABLES_ROOT>/<dataset>/<table>/day=YYYY-MM-DD/` | In the run's folder, as `<variant>/hetero_data_<variant>.pt` |
@@ -57,6 +57,7 @@ What one day's tables hold depends on the source:
 | SEC company facts | the numbers filed that day, each once, in `companyfacts/` |
 | Market | that day's 19 snapshots, every 20 minutes from 9:40 AM to 3:40 PM ET |
 | Minute quotes | that day's quotes for the index constituents, every minute from 9:30 AM to 4:00 PM ET, in `minute_quotes/` |
+| Housing | each ZIP code's figures for every month or week of the year so far, and the home value forecasts, in `housing/` |
 | NOAA | that day's weather alerts |
 | BLS | every series with its own history; most run from January 2026 to July or August |
 
@@ -742,6 +743,112 @@ What the minutes do not buy:
 
 **Days needed:** one per release day.
 
+### One ZIP code through the year
+
+*How did home values, rents, the homes for sale and price cuts move in ZIP code
+02139 this year?*
+
+Reads `housing/`.
+
+No published day held `housing/` when this question and the two after it were
+written. Their queries were run in DuckDB against a `housing/` partition for
+2026-12-04, written by the job's own code from the feeds' files as they were on
+2026-12-06, and their numbers come from it. All three use this view:
+
+```sql
+CREATE VIEW housing AS
+FROM read_parquet('<root>/housing/*/*.parquet', hive_partitioning = true);
+
+SELECT period_end,
+       round(any_value(value) FILTER (feed = 'home_value'))          AS home_value,
+       round(any_value(value) FILTER (feed = 'rent'))                AS rent,
+       any_value(value) FILTER (feed = 'for_sale')                   AS for_sale,
+       round(any_value(value) FILTER (feed = 'price_cuts') * 100, 1) AS pct_cut
+FROM   housing
+WHERE  day = DATE '2026-12-04' AND zip_code = '02139'
+  AND  feed IN ('home_value', 'rent', 'for_sale', 'price_cuts')
+GROUP  BY period_end
+ORDER  BY period_end;
+```
+
+A ZIP code is text, so `'02139'` keeps its leading zero. Every monthly feed
+dates a month by its last day, so the four feeds line up on `period_end`. In
+Cambridge, 02139, the typical home value rose from $975,707 in January to
+$1,015,551 in July and fell back to $992,745 in October, and the typical rent
+rose from $3,139 to $3,527 in May. Each feed means something different by
+`value`; [`housing/`](tables.md#housing) lists them. Not every feed covers every
+ZIP code: 02139 has no `sale_price` or `days_to_pending` rows.
+
+The weekly feeds date each week by the Saturday it ends on, so they do not line
+up with the months. Read them on their own.
+
+**Days needed:** one, the newest. Every day holds each feed's whole year so far,
+so the newest day has the year. Last year's periods are in last year's days, and
+in this year's to the end of March.
+
+### A metro's home value forecast
+
+*Which ZIP codes around Boston are forecast to gain the most value over the next
+year?*
+
+Reads `housing/`, through the `housing` view above.
+
+```sql
+SELECT f.zip_code, f.city, round(h.value) AS home_value, f.value AS pct_12_months
+FROM   housing f
+JOIN   housing h ON h.day = f.day AND h.feed = 'home_value'
+              AND h.zip_code = f.zip_code AND h.period_end = f.base_date
+WHERE  f.day = DATE '2026-12-04' AND f.feed = 'home_value_forecast'
+  AND  f.metro = 'Boston-Cambridge-Newton, MA-NH'
+  AND  f.period_end = last_day(f.base_date + INTERVAL 12 MONTH)
+ORDER  BY pct_12_months DESC, f.zip_code
+LIMIT  5;
+```
+
+A forecast's `base_date` is the month it was made, dated by its last day. It has
+a row for one, three and twelve months after that, and each row's `value` is the
+forecast change in the typical home value by then, in percent. So the
+twelve-month row is the one whose `period_end` is twelve months after
+`base_date`, and the value it starts from is `home_value`'s for `base_date`.
+
+On 2026-12-04 the only forecast was made in October 2026. For the median ZIP
+code it forecast no change by November, 0.3% by January 2027 and 1.3% by
+October 2027. Around Boston it covered 274 ZIP codes, and New Castle, 03854,
+led at 2.4% on a typical value of $2,569,038.
+
+A forecast is about periods after the day. To ask what was known on a day, keep
+a forecast by its `base_date`, not its `period_end`.
+
+**Days needed:** one.
+
+### Where sellers are cutting prices
+
+*In which metros did the most listings take a price cut in the latest week?*
+
+Reads `housing/`, through the `housing` view.
+
+```sql
+SELECT coalesce(metro, '(no metro)') AS metro, count(*) AS zips,
+       round(median(value) * 100, 1) AS pct_cut
+FROM   housing
+WHERE  day = DATE '2026-12-04' AND feed = 'price_cuts_weekly'
+  AND  period_end = DATE '2026-11-21'
+GROUP  BY ALL
+HAVING count(*) >= 50
+ORDER  BY pct_cut DESC, metro
+LIMIT  8;
+```
+
+`value` is a share from 0 to 1, so the query turns it into a percent. A metro's
+`pct_cut` is the median of its ZIP codes' shares, so a small ZIP code counts as
+much as a big one. In the week to 2026-11-21, 42 metros had 50 ZIP codes or more
+in the feed, and Columbus, OH led them at 12.5%: in at least half of its 61 ZIP
+codes, 12.5% or more of the listings had a price cut. A ZIP code outside any
+metro has a null `metro`, so `coalesce` gives those a group of their own: 986
+of the week's 11,907 ZIP codes, at 4.1%.
+
+**Days needed:** one.
+
 ## What the tables do not answer
 
 Stated plainly so nobody builds a product promise on it.
@@ -751,6 +858,9 @@ Stated plainly so nobody builds a product promise on it.
   NOAA has no edge to market at all and shares only the calendar day. Sector
   grain works (above), but a sector-level association is not a company-level
   one.
+- **Housing against anything else.** `housing/` is not part of the graph. No ZIP
+  code is a node, so nothing in the tables links one to a BLS region, a weather
+  alert or a company.
 - **Where a company's assets are.** Filings carry `hasBusinessState` (2,221 of
   2,403), `hasBusinessLocation` (1,872) and `hasEntityIncorporationState`
   (1,753) in `facts/`, and no enrichment step reads them yet. They are stated
