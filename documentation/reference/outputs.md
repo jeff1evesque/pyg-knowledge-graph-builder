@@ -460,7 +460,7 @@ Every one of those gaps is listed by URI in `property_schema_coverage.without_do
 | `ontology_mapping_enabled` | Meaning | What to do |
 |---|---|---|
 | `true` | The mapping phase ran and the sources genuinely declare no subsumption | Nothing — that is the data |
-| `false` | The hierarchy was never computed; `class_hierarchy` (64 of 1024 dims, 6.25% of every node vector) is structurally zero | Re-run enrichment with `--enable_ontology_mapping true` |
+| `false` | The hierarchy was never computed; `class_hierarchy` (48 of 1024 dims, 4.69% of every node vector) is structurally zero | Re-run enrichment with `--enable_ontology_mapping true` |
 
 The flag arrived in schema `version` `1.1`, `provenance` / `property_schema_coverage` in `1.2`, and the route-aware `*_source` strings plus `derived_axioms` in `1.3`; a `1.0` file predates all of them and its empty hierarchy stays ambiguous. It is detected from the triples — the presence of `owl:equivalentProperty` / `owl:equivalentClass`, which only `OntologyMapper` emits — rather than read off a config flag. That is the only signal that stays truthful in `pyg_only` mode, where enrichment ran in a separate job and this job's own `--enable_ontology_mapping` describes a phase it never reaches. For the same reason a `pyg_only` job manifest records `"enable_ontology_mapping": null` rather than the inert flag — that field says nothing about the enriched Parquet the run consumed, and this file is what answers the question for it.
 
