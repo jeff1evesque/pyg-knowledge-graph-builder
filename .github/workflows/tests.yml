@@ -60,8 +60,17 @@ jobs:
       #
       # This is CI-only. Developer machines and the cluster genuinely need the
       # CUDA build (GPU e2e suite, RAPIDS path) and are unaffected.
+      #
+      # Capped below 2.16. torch 2.16 removed torch.jit.script, and
+      # torch-geometric 2.8.1 (its newest release) calls it while it is imported
+      # (torch_geometric/nn/pool/select/base.py), so every test that saves a
+      # HeteroData failed once this index started serving 2.16.0. requirements.txt
+      # carries the same cap, but it has to be here too: without it this step
+      # installs 2.16.0+cpu, and the capped requirements below then swap it for
+      # PyPI's CUDA build. Lift both once `import torch_geometric` works under the
+      # newer torch.
       - name: Install CPU-only torch
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+        run: pip install "torch<2.16" --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install test dependencies
         run: pip install -r requirements-test.txt
