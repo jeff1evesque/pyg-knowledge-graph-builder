@@ -180,15 +180,16 @@ CURATED_SUB_PROPERTIES, TRUE_PROPERTY_EQUIVALENCES = partition_shared_targets(
 # ============================================
 #
 # No source declares rdfs:subClassOf -- not the real SEC/BLS/NOAA/market data,
-# not either e2e fixture set. The class_hierarchy sub-segment (64 dims of a
-# 1024-d node vector) was therefore zero in every build. The hierarchy is not
-# absent from the data though, only unasserted: the class names encode it.
+# not either e2e fixture set. The class_hierarchy block of the node vector (48
+# of its 1024 numbers at the default size; vector_layout.py sets the width)
+# was therefore zero in every build. The hierarchy is not absent from the data
+# though, only unasserted: the class names encode it.
 #
 # These rules recover it. Both are deliberately conservative -- a parent is
 # only ever an EXISTING class from the same namespace, never an invented URI,
 # so a rule can fail to find a parent but cannot fabricate one. A wrong
-# subClassOf is worse than a missing one: it feeds fake structure into 64 dims
-# that the GNN will treat as fact.
+# subClassOf is worse than a missing one: it feeds fake structure into the
+# class_hierarchy block that the GNN will treat as fact.
 #
 # What is recovered is recorded in ontology_schema.json as
 # hierarchy_source="derived from class naming", never as "rdfs:subClassOf", so
@@ -209,9 +210,21 @@ _DATASET_SUFFIX = "Data"
 # A qualifier containing any of these negates rather than narrows, so the
 # edge is dropped. This is deliberately blunt: it also drops
 # CommoditiesLessFoodAndEnergyCommodities -> Commodities, which happens to be
-# a correct subset relation. A missing superclass costs recall in 64 dims; a
-# wrong one teaches the GNN a relationship that is false.
+# a correct subset relation. A missing superclass costs recall in the
+# class_hierarchy block; a wrong one teaches the GNN a relationship that is
+# false.
 _NEGATING_QUALIFIERS = ("Less", "Excluding", "Without", "Except")
+
+# "Non" flips only the word right after it, so it counts only when it ends the
+# qualifier, right before the parent's name. NonDerivativeTransaction is not a
+# kind of DerivativeTransaction, but it would be a kind of a plain Transaction
+# (qualifier "NonDerivative"), so matching "Non" anywhere in the qualifier,
+# like the words above, would drop a correct edge. Without this check, SEC
+# Form 4's NonDerivativeTransaction and NonDerivativeHolding come out as kinds
+# of DerivativeTransaction and DerivativeHolding: a trade in the company's own
+# shares read as a kind of options trade. Other prefixes that flip the next
+# word, such as "Un", belong here once a real pair of classes needs one.
+_NEGATING_PREFIXES = ("Non",)
 
 
 def _split_uri(uri: str) -> Tuple[str, str]:
@@ -235,7 +248,8 @@ def derive_subclass_edges(class_uris: Iterable[str]) -> List[Tuple[str, str]]:
        full local name specialises it (UnadjustedPercentChange ->
        PercentChange, OtherSeparationsData -> SeparationsData) -- unless the
        qualifier negates rather than narrows (AllItemsLessShelter is not a
-       kind of Shelter).
+       kind of Shelter), or ends with "Non", which flips the name right after
+       it (NonDerivativeTransaction is not a kind of DerivativeTransaction).
 
     Multiple parents are allowed -- RDFS permits it, and the two rules
     legitimately disagree about which axis a class specialises along.
@@ -263,12 +277,15 @@ def derive_subclass_edges(class_uris: Iterable[str]) -> List[Tuple[str, str]]:
                     edges.add((child, parent))
 
         # Rule 2 — qualified name specialises the name it qualifies, unless
-        # the qualifier negates it (AllItemsLessShelter is NOT a Shelter).
+        # the qualifier negates it (AllItemsLessShelter is NOT a Shelter,
+        # NonDerivativeTransaction is NOT a DerivativeTransaction).
         for other_local, parent in siblings.items():
             if other_local == local or not local.endswith(other_local):
                 continue
             qualifier = local[: -len(other_local)]
             if any(neg in qualifier for neg in _NEGATING_QUALIFIERS):
+                continue
+            if qualifier.endswith(_NEGATING_PREFIXES):
                 continue
             edges.add((child, parent))
 
