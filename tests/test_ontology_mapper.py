@@ -581,6 +581,22 @@ def test_non_further_from_the_parent_still_narrows():
     assert ("NonDerivativeHolding", "DerivativeHolding") not in edges
 
 
+def test_a_longer_qualifier_ending_in_non_still_negates():
+    # The check is on how the qualifier ends, not on it being exactly "Non".
+    # ReportedNonDerivativeTransaction (made up) is a kind of
+    # NonDerivativeTransaction (qualifier "Reported"), but not a kind of
+    # DerivativeTransaction (qualifier "ReportedNon").
+    edges = _names(derive_subclass_edges([
+        SEC_FILINGS_NS + "ReportedNonDerivativeTransaction",
+        SEC_FILINGS_NS + "NonDerivativeTransaction",
+        SEC_FILINGS_NS + "DerivativeTransaction",
+    ]))
+    assert ("ReportedNonDerivativeTransaction",
+            "NonDerivativeTransaction") in edges
+    assert ("ReportedNonDerivativeTransaction",
+            "DerivativeTransaction") not in edges
+
+
 # ======================================================================
 # Curated hierarchy — CLASS_MAPPINGS read as subsumption, not equivalence
 # ======================================================================
