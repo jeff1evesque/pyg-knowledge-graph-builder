@@ -24,7 +24,7 @@ VECTOR_DIM = 1024
 # These ratios are applied to any vector_dim to compute boundaries.
 #
 # Segment 1: Ontology Structure — 25%
-#   Sub-segments: class_identity=25%, class_hierarchy=50%, ontology_source=25%
+#   Sub-segments: class_identity=62.5%, class_hierarchy=18.75%, ontology_source=18.75%
 #
 # Segment 2: Property Schema — 37.5%
 #   Sub-segments: property_presence=50%, domain_range=~29%, property_hierarchy=~21%
@@ -54,8 +54,8 @@ SEG3_FRAC = 0.375  # = 1.0 - 0.25 - 0.375
 #
 #   * class_hierarchy encodes rdfs:subClassOf chains, and no raw source declares
 #     any -- it is populated only when --enable_ontology_mapping derives them
-#     from class naming and the curated class_mappings table (33 axioms, 21 of
-#     86 node types, on the e2e fixtures) and is permanently zero when mapping
+#     from class naming and the curated class_mappings table (31 axioms, 18 of
+#     87 node types, on the e2e fixtures) and is permanently zero when mapping
 #     is off. Which of the two produced a given build is recorded in
 #     ontology_schema.json (ontology_mapping_enabled) rather than left to be
 #     guessed from an empty list -- see feature_extractor's
