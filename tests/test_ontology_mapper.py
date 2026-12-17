@@ -356,8 +356,8 @@ def test_every_unified_target_is_a_fold_fixed_point(spark):
 # below are split deliberately: the first group pins what the rules produce,
 # the second pins the properties that must hold for ANY input. A wrong
 # subClassOf is worse than a missing one -- it feeds fabricated structure into
-# the 64-dim class_hierarchy sub-segment, which the GNN cannot distinguish
-# from a declared one.
+# the class_hierarchy sub-segment, which the GNN cannot distinguish from a
+# declared one.
 
 JOLTS_NS = str(JOLTS)
 CPI_NS = str(CPI)
@@ -548,6 +548,53 @@ def test_negation_is_detected_only_in_the_qualifier():
         CPI_NS + "LessonFees", CPI_NS + "PrivateLessonFees",
     ]))
     assert ("PrivateLessonFees", "LessonFees") in edges
+
+
+# SEC Form 4 lists trades in two tables: Table I for trades in the company's
+# own shares (NonDerivativeTransaction), Table II for trades in options,
+# warrants and convertibles (DerivativeTransaction). The holdings it lists
+# split the same way.
+SEC_FILINGS_NS = str(SEC_FILINGS)
+SEC_NEGATION_CLASSES = [
+    SEC_FILINGS_NS + n for n in (
+        "NonDerivativeTransaction", "DerivativeTransaction",
+        "NonDerivativeHolding", "DerivativeHolding",
+    )
+]
+
+
+def test_non_right_before_the_parent_creates_no_subclass():
+    # NonDerivativeTransaction ends with DerivativeTransaction, but a trade in
+    # shares is the opposite of a trade in options, not a kind of it.
+    assert derive_subclass_edges(SEC_NEGATION_CLASSES) == []
+
+
+def test_non_further_from_the_parent_still_narrows():
+    # "Non" flips only the word right after it. Next to a plain Transaction
+    # class (made up: the real data has none), NonDerivativeTransaction is a
+    # kind of Transaction, so that edge has to stay.
+    edges = _names(derive_subclass_edges(
+        SEC_NEGATION_CLASSES + [SEC_FILINGS_NS + "Transaction"]
+    ))
+    assert ("NonDerivativeTransaction", "Transaction") in edges
+    assert ("NonDerivativeTransaction", "DerivativeTransaction") not in edges
+    assert ("NonDerivativeHolding", "DerivativeHolding") not in edges
+
+
+def test_a_longer_qualifier_ending_in_non_still_negates():
+    # The check is on how the qualifier ends, not on it being exactly "Non".
+    # ReportedNonDerivativeTransaction (made up) is a kind of
+    # NonDerivativeTransaction (qualifier "Reported"), but not a kind of
+    # DerivativeTransaction (qualifier "ReportedNon").
+    edges = _names(derive_subclass_edges([
+        SEC_FILINGS_NS + "ReportedNonDerivativeTransaction",
+        SEC_FILINGS_NS + "NonDerivativeTransaction",
+        SEC_FILINGS_NS + "DerivativeTransaction",
+    ]))
+    assert ("ReportedNonDerivativeTransaction",
+            "NonDerivativeTransaction") in edges
+    assert ("ReportedNonDerivativeTransaction",
+            "DerivativeTransaction") not in edges
 
 
 # ======================================================================

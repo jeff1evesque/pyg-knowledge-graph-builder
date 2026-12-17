@@ -10,10 +10,13 @@
 #
 # NOTE: install torch / torch-geometric from the wheel index matching your
 # cluster's GPUs and CUDA version (see the PyTorch and PyG install guides).
-# The ceilings below are intentionally open so a CUDA-matched build can be used.
+# The ceilings below are intentionally open so a CUDA-matched build can be used,
+# except torch's. torch 2.16 removed torch.jit.script, and torch-geometric 2.8.1
+# (its newest release) still calls it on import, so `import torch_geometric`
+# fails under 2.16. Lift the cap once that import works under the newer torch.
 pyoxigraph>=0.4.0,<0.6.0
 rdflib>=6.0.0,<8.0.0
-torch>=2.5.0
+torch>=2.5.0,<2.16
 torch-geometric>=2.6.0
 pandas>=1.0.5
 pyarrow>=4.0.0
