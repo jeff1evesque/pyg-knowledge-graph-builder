@@ -993,8 +993,8 @@ def _assert_derived_axioms_declare_their_provenance(found):
 
     # And the question #273 asked ("can any source emit rdfs:subClassOf?")
     # must stay answerable from the artifact. Counting the triples in an
-    # ENRICHED graph now finds 34 and says yes; the true answer is still no,
-    # and only the per-route counts carry it.
+    # ENRICHED graph of these fixtures now finds 31 and says yes; the true
+    # answer is still no, and only the per-route counts carry it.
     derived = ontology.get("derived_axioms") or {}
     assert derived, "ontology_schema.json carries no per-route axiom counts"
 
