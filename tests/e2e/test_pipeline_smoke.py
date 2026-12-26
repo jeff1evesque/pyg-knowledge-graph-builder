@@ -2685,14 +2685,14 @@ def _twin_runs_sequential():
     return os.environ.get("TWIN_RUNS_SEQUENTIAL", "") == "1"
 
 
-def _on_xdist_worker():
-    """Whether this process is a pytest-xdist worker.
+def _on_xdist_worker(config):
+    """Whether this pytest process is a pytest-xdist worker.
 
-    xdist sets PYTEST_XDIST_WORKER (gw0, gw1, ...) in every worker it starts.
+    xdist gives every worker's config a ``workerinput``. Its
+    PYTEST_XDIST_WORKER environment variable is not used here: every process a
+    worker starts inherits it, a pytest started inside a worker included.
     """
-    import os
-
-    return bool(os.environ.get("PYTEST_XDIST_WORKER"))
+    return hasattr(config, "workerinput")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -2730,14 +2730,18 @@ def _twin_runs_launcher(request, tmp_path_factory):
         "twin_runs" in getattr(item, "fixturenames", ())
         for item in request.session.items
     )
-    if not wanted or _twin_runs_sequential() or _on_xdist_worker():
+    if not wanted or _twin_runs_sequential() or _on_xdist_worker(request.config):
         yield None
         return
 
     base = tmp_path_factory.mktemp("reproducibility")
     run1, run2 = base / "run1", base / "run2"
-    running = [(wd, _start_pipeline_subprocess(wd)) for wd in (run1, run2)]
+    running = []
     try:
+        # Started one by one inside the try, so a second start that fails
+        # still has the first run stopped below.
+        for wd in (run1, run2):
+            running.append((wd, _start_pipeline_subprocess(wd)))
         yield running
     finally:
         # A test may have failed before joining; never leak a live JVM.
@@ -2773,13 +2777,15 @@ def twin_runs(tmp_path_factory, _twin_runs_launcher):
             for wd in (run1, run2):
                 _finish_pipeline_subprocess(wd, _start_pipeline_subprocess(wd))
         else:
-            running = [(wd, _start_pipeline_subprocess(wd)) for wd in (run1, run2)]
+            running = []
             try:
+                for wd in (run1, run2):
+                    running.append((wd, _start_pipeline_subprocess(wd)))
                 for wd, proc in running:
                     _finish_pipeline_subprocess(wd, proc)
             finally:
-                # No launcher owns these, so if the first run failed, stop the
-                # second here rather than leave its JVM running.
+                # No launcher owns these, so if a run failed to start or to
+                # finish, stop the other here rather than leave its JVM running.
                 for _, proc in running:
                     if proc.poll() is None:
                         proc.kill()
