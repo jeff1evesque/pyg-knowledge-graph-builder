@@ -198,6 +198,9 @@ def _encoding_capacity(artifact_dir: str) -> list[dict]:
             ),
             "linearly_separable": ci.get("linearly_separable"),
         })
+    # By build, not by path: under xdist a path starts with whichever worker
+    # ran the build, which changes from run to run.
+    rows.sort(key=lambda row: row["build"])
     return rows
 
 
