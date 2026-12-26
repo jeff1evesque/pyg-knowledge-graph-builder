@@ -111,18 +111,16 @@ _BUILDS = [
 def test_the_capacity_table_reads_the_same_under_xdist_as_in_one_process(
     tool, tmp_path
 ):
-    """Every build is listed once, under its own name, with its own numbers."""
+    """Every build is listed once, under its own name, with its own numbers,
+    in the same order: by build, whichever worker ran it."""
     one_process, xdist = tmp_path / "one-process", tmp_path / "xdist"
     for classes, (build, worker) in enumerate(_BUILDS, start=100):
         _slot_mapping(one_process / build, classes)
         _slot_mapping(xdist / worker / build, classes)
 
-    def by_build(rows):
-        return sorted(rows, key=lambda row: row["build"])
-
     rows = tool._encoding_capacity(str(xdist))
-    assert by_build(rows) == by_build(tool._encoding_capacity(str(one_process)))
-    assert sorted(row["build"] for row in rows) == sorted(b for b, _ in _BUILDS)
+    assert rows == tool._encoding_capacity(str(one_process))
+    assert [row["build"] for row in rows] == sorted(b for b, _ in _BUILDS)
 
 
 def test_a_grouped_test_is_listed_under_its_own_name(tool, tmp_path):
