@@ -25,9 +25,24 @@
 #                                                         SPARK_MASTER_URL et al. are set
 #
 # Suites 1 and 2 run side by side (OVERLAP_LEGS=1, the default). They share
-# nothing, so neither has to wait for the other. While both run, every line they
-# print is prefixed with [fast] or [e2e-cpu]. TODO(#487 numbers): what running
-# them together saves, and the peak memory of the two.
+# nothing but pytest's cache, which suite 2 then does not use (see suite 2
+# below), so neither has to wait for the other. While both run, every line they
+# print is prefixed with [fast] or [e2e-cpu].
+#
+# Measured for #487 on a 20-core machine, all on one commit. The time is from
+# suite 1's start to the later suite's end; the memory is the most in use above
+# what the idle machine used.
+#
+#   suite 1                suite 2               how           time    memory
+#   8 workers, load        one process           in turn       1356 s  47 GiB
+#   8 workers, worksteal   7 workers, loadgroup  in turn        603 s  45 GiB
+#   12 workers, worksteal  7 workers, loadgroup  in turn        560 s  63 GiB
+#   8 workers, worksteal   7 workers, loadgroup  side by side   471 s  80 GiB
+#
+# The first row is the report before #487; the last is today's defaults. Suite 1
+# at 12 workers was not run beside suite 2: alone it used 63 GiB, and suite 2
+# 44 GiB. Where memory is short, OVERLAP_LEGS=0 PYTEST_WORKERS=12 was the fastest
+# way to run them in turn.
 #
 # Suite 3 starts only once suites 1 and 2 have both finished, and suite 4 starts
 # after suite 3. Suite 3 waits because its RAPIDS pool is sized from the memory
@@ -46,22 +61,36 @@
 #   VENV_PYTHON    python to use; default .venv/bin/python
 #   DRIVER_MEMORY  driver heap for the e2e runs; default 4g
 #   REPORT_DIR     where report.{html,json} and the e2e run's artifacts go;
-#                  default reports/tests in this checkout
-#   PYTEST_WORKERS xdist workers for suite 1; default 8 (TODO(#487 numbers)); 0
-#                  runs it in one process. Each worker is its own process with its
-#                  own local[2] SparkSession and driver JVM (tests/conftest.py), so
-#                  every worker adds a JVM's memory.
-#   PYTEST_DIST    xdist's --dist mode for suite 1; default load (TODO(#487
-#                  numbers)). Used only when PYTEST_WORKERS is above 0.
-#   E2E_WORKERS    xdist workers for suite 2; default 7 (TODO(#487 numbers)); 0
-#                  runs it in one process, one test at a time. Above 0, suite 2
-#                  runs with --dist loadgroup (see suite 2 below). Each worker is a
-#                  local[8] driver JVM with DRIVER_MEMORY of heap
-#                  (tests/e2e/conftest.py), and the worker that runs the
-#                  reproducibility twins starts two more JVMs, with 2g each.
+#                  default reports/tests in this checkout. A relative path is
+#                  taken from the repo root.
+#   PYTEST_WORKERS xdist workers for suite 1; default 8; 0 runs it in one
+#                  process. Each worker is its own process with its own local[2]
+#                  SparkSession and driver JVM (tests/conftest.py), so every
+#                  worker adds a JVM's memory. Alone, with worksteal, suite 1 took
+#                  299 s at 8 workers, 257 s at 12 and 279 s at 16, and used 45,
+#                  63 and 84 GiB (#487). 8 is what fits beside suite 2.
+#   PYTEST_DIST    xdist's --dist mode for suite 1: each, load, loadscope,
+#                  loadfile, loadgroup, worksteal or no; default worksteal. Used
+#                  only when PYTEST_WORKERS is above 0. With worksteal a worker
+#                  that runs out of tests takes some from one that still has a
+#                  queue. With load, xdist's own default, the tests are handed out
+#                  in blocks at the start: one worker got a block of 71 slow
+#                  tests from one file and ran on alone for the last four
+#                  minutes, 556 s in all against 299 s with worksteal (#487).
+#   E2E_WORKERS    xdist workers for suite 2; default 7; 0 runs it in one
+#                  process, one test at a time. Above 0, suite 2 runs with --dist
+#                  loadgroup (see suite 2 below). Each worker is a local[8] driver
+#                  JVM with DRIVER_MEMORY of heap (tests/e2e/conftest.py), and the
+#                  worker that runs the reproducibility twins starts two more
+#                  JVMs, with 2g each. Alone, suite 2 took 800 s in one process,
+#                  515 s at 2 workers with --dist loadfile, and with loadgroup
+#                  365 s at 3, 386 s at 4 and 304 s at 7, using 12, 19, 20, 29
+#                  and 44 GiB (#487). At 7 the twins' worker sets the time.
 #   OVERLAP_LEGS   1 (default) runs suites 1 and 2 side by side; 0 runs suite 1 to
-#                  its end before suite 2 starts, as the report did before #487.
-#                  For a host short of memory.
+#                  its end before suite 2 starts. On a host short of memory, also
+#                  lower PYTEST_WORKERS and E2E_WORKERS. PYTEST_WORKERS=8
+#                  PYTEST_DIST=load E2E_WORKERS=0 OVERLAP_LEGS=0 is the report's
+#                  arrangement before #487.
 #   TWIN_RUNS_SEQUENTIAL=1
 #                  Run the e2e reproducibility twin pipelines one-at-a-time
 #                  instead of overlapped. Halves their peak memory (one 2g driver
@@ -85,9 +114,9 @@ cd "$REPO_ROOT"
 VENV_PYTHON="${VENV_PYTHON:-.venv/bin/python}"
 DRIVER_MEMORY="${DRIVER_MEMORY:-4g}"
 REPORT_DIR="${REPORT_DIR:-$REPO_ROOT/reports/tests}"
-# Provisional until #487's measurements settle them. TODO(#487 numbers)
+# Measured for #487: see the table at the top and the variables' notes.
 PYTEST_WORKERS="${PYTEST_WORKERS:-8}"
-PYTEST_DIST="${PYTEST_DIST:-load}"
+PYTEST_DIST="${PYTEST_DIST:-worksteal}"
 E2E_WORKERS="${E2E_WORKERS:-7}"
 OVERLAP_LEGS="${OVERLAP_LEGS:-1}"
 WANT_GPU=1
@@ -101,6 +130,16 @@ for knob in PYTEST_WORKERS E2E_WORKERS; do
     exit 2
   fi
 done
+# A --dist mode xdist does not know makes suite 1 exit at once without its JUnit
+# file, and rendering the report then fails after the other suites have run.
+case "$PYTEST_DIST" in
+  each|load|loadscope|loadfile|loadgroup|worksteal|no) ;;
+  *)
+    echo "error: PYTEST_DIST must be one of each, load, loadscope, loadfile," \
+         "loadgroup, worksteal or no, not '$PYTEST_DIST'" >&2
+    exit 2
+    ;;
+esac
 if [[ "$OVERLAP_LEGS" != "0" && "$OVERLAP_LEGS" != "1" ]]; then
   echo "error: OVERLAP_LEGS must be 0 or 1, not '$OVERLAP_LEGS'" >&2
   exit 2
@@ -191,8 +230,8 @@ how() {
 # script: .github/workflows/tests.yml calls pytest itself with `-n 2`, which is
 # as many as its 16 GB, four-vCPU runner holds (see the note there).
 # Deliberately NOT `-n auto`: that keys off core count, so the same command
-# would behave completely differently across machines. TODO(#487 numbers): the
-# measured worker count and --dist mode.
+# would behave completely differently across machines. The worker count and
+# --dist mode are measured ones: see PYTEST_WORKERS and PYTEST_DIST at the top.
 FAST_ARGS=(tests/ -m "not e2e")
 if (( PYTEST_WORKERS > 0 )); then
   FAST_ARGS+=(-n "$PYTEST_WORKERS" --dist "$PYTEST_DIST")
@@ -212,7 +251,7 @@ FAST_ARGS+=(--junitxml="$JUNIT_DIR/fast.xml" -q)
 # those tests carries an xdist_group, which tests/e2e/conftest.py adds from the
 # fixture the test reads, and loadgroup sends each group to a single worker.
 # Without that, every worker that ran one of those tests would build the run
-# again. TODO(#487 numbers): the measured worker count.
+# again. The worker count is a measured one: see E2E_WORKERS at the top.
 #
 # --basetemp pins the run's artifacts so the report can read the metadata the
 # pipeline actually wrote (encoding capacity, below). Pytest's default basetemp
@@ -225,6 +264,13 @@ if (( E2E_WORKERS > 0 )); then
   E2E_ARGS+=(-n "$E2E_WORKERS" --dist loadgroup)
 fi
 E2E_ARGS+=(--basetemp="$E2E_ARTIFACTS" --junitxml="$JUNIT_DIR/e2e_cpu.xml" -q)
+# While the two suites run at once, suite 2 runs without pytest's cache. Each
+# would read .pytest_cache's list of failed tests when it starts and write it back
+# when it ends, so the one that ended last would undo what the other wrote.
+# Suite 1 keeps the cache: the fast suite is the one people rerun with --lf.
+if [[ "$OVERLAP_LEGS" == "1" ]]; then
+  E2E_ARGS+=(-p no:cacheprovider)
+fi
 rm -rf "$E2E_ARTIFACTS"
 
 trap 'stop_legs; exit 130' INT
