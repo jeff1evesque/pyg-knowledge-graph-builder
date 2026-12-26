@@ -2685,6 +2685,16 @@ def _twin_runs_sequential():
     return os.environ.get("TWIN_RUNS_SEQUENTIAL", "") == "1"
 
 
+def _on_xdist_worker():
+    """Whether this process is a pytest-xdist worker.
+
+    xdist sets PYTEST_XDIST_WORKER (gw0, gw1, ...) in every worker it starts.
+    """
+    import os
+
+    return bool(os.environ.get("PYTEST_XDIST_WORKER"))
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _twin_runs_launcher(request, tmp_path_factory):
     """Start the twin pipeline runs *before* the other e2e tests in this module.
@@ -2705,12 +2715,22 @@ def _twin_runs_launcher(request, tmp_path_factory):
     Peak memory during the overlap is the suite's SparkSession plus two 2g
     driver JVMs. That is the trade for the wall-clock; see
     ``_twin_runs_sequential`` for the way out.
+
+    Nothing is launched here on a pytest-xdist worker either. Every worker
+    collects the whole suite, so ``request.session.items`` names the twin tests
+    on every worker, including the ones that never run them, and this fixture
+    runs on every worker that runs any test from this module: launching here
+    would start a pair on each of them. The twin tests share one xdist group
+    (tests/e2e/conftest.py), so under ``--dist loadgroup`` they all run on one
+    worker, and ``twin_runs`` starts the pair there when it is first asked for.
+    The early start buys nothing there anyway: the other workers are what run
+    beside the pair.
     """
     wanted = any(
         "twin_runs" in getattr(item, "fixturenames", ())
         for item in request.session.items
     )
-    if not wanted or _twin_runs_sequential():
+    if not wanted or _twin_runs_sequential() or _on_xdist_worker():
         yield None
         return
 
@@ -2738,18 +2758,31 @@ def twin_runs(tmp_path_factory, _twin_runs_launcher):
     exactly once and are shared by every reproducibility test below.
 
     The runs are normally started early by ``_twin_runs_launcher`` and merely
-    joined here. Under ``TWIN_RUNS_SEQUENTIAL=1`` there is nothing pre-launched,
-    so this runs them itself, strictly one at a time.
+    joined here. When nothing was launched early, this runs them itself: strictly
+    one at a time under ``TWIN_RUNS_SEQUENTIAL=1``, and side by side, as the
+    launcher would have, on a pytest-xdist worker.
     """
-    if _twin_runs_launcher is None:
-        base = tmp_path_factory.mktemp("reproducibility")
-        run1, run2 = base / "run1", base / "run2"
-        for wd in (run1, run2):
-            _finish_pipeline_subprocess(wd, _start_pipeline_subprocess(wd))
-    else:
+    if _twin_runs_launcher is not None:
         (run1, _), (run2, _) = _twin_runs_launcher
         for wd, proc in _twin_runs_launcher:
             _finish_pipeline_subprocess(wd, proc)
+    else:
+        base = tmp_path_factory.mktemp("reproducibility")
+        run1, run2 = base / "run1", base / "run2"
+        if _twin_runs_sequential():
+            for wd in (run1, run2):
+                _finish_pipeline_subprocess(wd, _start_pipeline_subprocess(wd))
+        else:
+            running = [(wd, _start_pipeline_subprocess(wd)) for wd in (run1, run2)]
+            try:
+                for wd, proc in running:
+                    _finish_pipeline_subprocess(wd, proc)
+            finally:
+                # No launcher owns these, so if the first run failed, stop the
+                # second here rather than leave its JVM running.
+                for _, proc in running:
+                    if proc.poll() is None:
+                        proc.kill()
 
     d1 = _load_hetero(next(run1.rglob("hetero_data.pt")))
     d2 = _load_hetero(next(run2.rglob("hetero_data.pt")))
