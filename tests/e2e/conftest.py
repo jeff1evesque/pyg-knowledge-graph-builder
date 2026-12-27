@@ -136,3 +136,35 @@ def spark(tmp_path_factory):
     yield session
 
     session.stop()
+
+
+# Fixtures that build one pipeline run and hand it to several tests, and the
+# xdist group their tests share.
+#
+# Each pytest-xdist worker builds its own copy of a module-scoped fixture, so
+# the tests that read one have to run on the same worker, or every worker that
+# runs one of them pays for the whole run again. `--dist loadgroup` keeps the
+# tests of one `xdist_group` on one worker. The hook below gives every test that
+# reads one of these fixtures that fixture's group, so a new test that reads one
+# is grouped without a mark of its own. Without `--dist loadgroup` the marks do
+# nothing, so a run without xdist is unchanged.
+SHARED_RUN_GROUPS = {
+    # test_pipeline_smoke.py: the reproducibility pair, two pipeline subprocesses.
+    "twin_runs": "twin_runs",
+    # test_query_tables_e2e.py: the module's default full run.
+    "run": "query_tables_run",
+}
+
+
+# tryfirst: xdist reads the xdist_group marks in its own
+# pytest_collection_modifyitems (xdist/remote.py), so they have to be added
+# before that one runs.
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(config, items):
+    for item in items:
+        if item.get_closest_marker("e2e") is None:
+            continue
+        fixtures = getattr(item, "fixturenames", ())
+        for fixture, group in SHARED_RUN_GROUPS.items():
+            if fixture in fixtures:
+                item.add_marker(pytest.mark.xdist_group(group))

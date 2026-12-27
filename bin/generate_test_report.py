@@ -13,6 +13,12 @@ is the usual entry point; this script is the underlying renderer.
 
 Usage:
     generate_test_report.py OUT_DIR LABEL=MODE=PATH [LABEL=MODE=PATH ...]
+                            [--artifacts=DIR] [--elapsed=SECONDS]
+
+    --artifacts=DIR    the e2e run's --basetemp, read for the encoding-capacity
+                       table (every slot_mapping.json under it)
+    --elapsed=SECONDS  how long the whole report took, start to finish; shown
+                       as its wall time instead of the suites' summed times
 
 Example:
     generate_test_report.py reports/tests \\
@@ -22,6 +28,8 @@ Example:
 """
 import html
 import json
+import math
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -70,6 +78,22 @@ def _env(include_rapids: bool) -> dict:
     return info
 
 
+def _test_name(name: str) -> str:
+    """A testcase's name without the ``@<group>`` pytest-xdist adds to it.
+
+    Under ``--dist loadgroup``, xdist appends ``@<group>`` to the node id of
+    every test with an ``xdist_group`` mark (xdist/remote.py), and the JUnit XML
+    takes its names from those ids, so ``test_output_is_reproducible`` comes out
+    as ``test_output_is_reproducible@twin_runs``. Dropping it lists the same
+    names as a run in one process. The rule is xdist's own
+    (xdist/scheduler/loadgroup.py): the suffix starts at the last ``@``, and
+    only when that ``@`` comes after the last ``]``, so an ``@`` inside a
+    parametrize id (``test_x[a@b]``) is left alone.
+    """
+    at = name.rfind("@")
+    return name[:at] if at > name.rfind("]") else name
+
+
 def _parse_suite(path: str) -> dict:
     root = ET.parse(path).getroot()
     ts = root if root.tag == "testsuite" else root.find("testsuite")
@@ -82,7 +106,7 @@ def _parse_suite(path: str) -> dict:
             outcome = "skipped"
         cls = tc.attrib.get("classname", "").split(".")[-1]
         cases.append({
-            "name": (f"{cls}::" if cls else "") + tc.attrib["name"],
+            "name": (f"{cls}::" if cls else "") + _test_name(tc.attrib["name"]),
             "outcome": outcome,
             "duration_s": round(float(tc.attrib.get("time", 0.0)), 3),
         })
@@ -98,6 +122,11 @@ def _parse_suite(path: str) -> dict:
     }
 
 
+# The folder pytest-xdist gives each worker under --basetemp: popen-gw0/,
+# popen-gw1/, ... (xdist/workermanage.py).
+_XDIST_WORKER_DIR = re.compile(r"popen-gw\d+")
+
+
 def _build_name(artifact_dir: Path, path: Path) -> str:
     """Identify the run a slot_mapping.json came from.
 
@@ -105,6 +134,13 @@ def _build_name(artifact_dir: Path, path: Path) -> str:
     everything ABOVE the ``pyg/`` output tree is the run's identity. That is
     one component for the per-test runs (``test_full_ntriples0``) and two for
     the reproducibility twins (``reproducibility0/run1``).
+
+    When the e2e suite runs under pytest-xdist, each worker writes into its own
+    folder below ``--basetemp`` (``popen-gw0/``, ``popen-gw1/``, ...), so every
+    build sits one folder deeper: ``popen-gw3/test_full_ntriples0/pyg/...``. That
+    folder says only which worker ran the test, and which one that is changes
+    from run to run, so a leading one is dropped. A build then has the same name
+    whether the suite ran in one process or in several.
 
     Previously this searched the ancestors for a ``test_``-prefixed directory
     and fell back to the parent directory name. The twin runs have no such
@@ -119,6 +155,8 @@ def _build_name(artifact_dir: Path, path: Path) -> str:
         parts = path.relative_to(artifact_dir).parts
     except ValueError:
         return path.parent.name
+    if parts and _XDIST_WORKER_DIR.fullmatch(parts[0]):
+        parts = parts[1:]
     if "pyg" in parts:
         head = parts[:parts.index("pyg")]
         if head:
@@ -160,11 +198,15 @@ def _encoding_capacity(artifact_dir: str) -> list[dict]:
             ),
             "linearly_separable": ci.get("linearly_separable"),
         })
+    # By build, not by path: under xdist a path starts with whichever worker
+    # ran the build, which changes from run to run.
+    rows.sort(key=lambda row: row["build"])
     return rows
 
 
 def build_report(
     specs: list[tuple[str, str, str]], artifact_dir: str = "",
+    elapsed_s: float | None = None,
 ) -> dict:
     suites = []
     for label, mode, path in specs:
@@ -180,6 +222,12 @@ def build_report(
         for k in ("total", "passed", "failed", "skipped")
     }
     totals["duration_s"] = round(sum(s["duration_s"] for s in suites), 3)
+    # How long the whole report took, start to finish, as the caller measured
+    # it. Once suites run side by side, adding up their times says more time
+    # passed than did, and each suite's own time can also grow from sharing the
+    # machine. So the sum stays in duration_s and the wall time sits beside it.
+    if elapsed_s is not None:
+        totals["elapsed_s"] = round(float(elapsed_s), 3)
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "repository": "pyg-knowledge-graph-builder",
@@ -205,6 +253,14 @@ def render_html(rep: dict) -> str:
     t = rep["totals"]
     status_ok = t["failed"] == 0
     badge = "PASSING" if status_ok else "FAILING"
+
+    # The headline time: the caller's wall time when it gave one (see
+    # build_report), else the suites' times added up, which is right only
+    # when they ran one after another.
+    if t.get("elapsed_s") is not None:
+        time_value, time_label = _fmt(t["elapsed_s"]), "Wall time"
+    else:
+        time_value, time_label = _fmt(t["duration_s"]), "Duration"
 
     rows = []
     for s in rep["suites"]:
@@ -351,7 +407,7 @@ def render_html(rep: dict) -> str:
       <div class="tile"><div class="v pass">{t['passed']}</div><div class="k">Passed</div></div>
       <div class="tile"><div class="v fail">{t['failed']}</div><div class="k">Failed</div></div>
       <div class="tile"><div class="v skip">{t['skipped']}</div><div class="k">Skipped</div></div>
-      <div class="tile"><div class="v">{_fmt(t['duration_s'])}</div><div class="k">Duration</div></div>
+      <div class="tile"><div class="v">{time_value}</div><div class="k">{time_label}</div></div>
     </div>
   </div>
 
@@ -374,21 +430,41 @@ def render_html(rep: dict) -> str:
 </div></body></html>"""
 
 
+def _parse_elapsed(value: str) -> float | None:
+    """A --elapsed value as seconds, or None if it is not a number of seconds."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    # nan and inf parse as floats but cannot be shown as minutes and seconds.
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
+
+
 def main() -> None:
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     out_dir = Path(sys.argv[1])
     specs = []
     artifact_dir = ""
+    elapsed_s = None
     for arg in sys.argv[2:]:
         # Optional, and kept out of the spec grammar so callers that do not
         # retain e2e artifacts are unaffected.
         if arg.startswith("--artifacts="):
             artifact_dir = arg.split("=", 1)[1]
             continue
+        # Optional too. A bad value is reported and left out rather than
+        # stopping here: the report is all a long run leaves behind, and one
+        # wrong number from the caller should not cost it.
+        if arg.startswith("--elapsed="):
+            elapsed_s = _parse_elapsed(arg.split("=", 1)[1])
+            if elapsed_s is None:
+                print(f"warning: ignoring {arg}: not a number of seconds",
+                      file=sys.stderr)
+            continue
         label, mode, path = arg.split("=", 2)
         specs.append((label, mode, path))
-    rep = build_report(specs, artifact_dir=artifact_dir)
+    rep = build_report(specs, artifact_dir=artifact_dir, elapsed_s=elapsed_s)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "report.json").write_text(json.dumps(rep, indent=2) + "\n")
     (out_dir / "report.html").write_text(render_html(rep))

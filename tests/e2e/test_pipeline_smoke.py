@@ -608,11 +608,18 @@ def _start_pipeline_subprocess(work_dir):
     scheduling: this is also the strongest form of a reproducibility check.
 
     Returns the Popen handle (does not wait) so the caller can start both runs and
-    then wait on them together: the two runs are fully independent, so overlapping
-    them ~halves the twin-run wall-clock. The trade-off is ~2x peak memory (two
+    then wait on them together: the two runs are fully independent, so they can
+    run at the same time. The trade-off is ~2x peak memory (two
     --driver-memory 2g local[4] JVMs alive at once), acceptable on the machines
     that run the e2e suite; drop to sequential on a memory-constrained host. Pair
     with _finish_pipeline_subprocess.
+
+    The run's stdout and stderr go to files beside its work dir
+    (_pipeline_logs), not to pipes. Nothing reads a run's output until its test
+    waits for it, and a pipe holds 64 KiB: a run's log fills one within a minute,
+    and the run then stops at its next write until the pipe is read. With pipes,
+    the second twin waited for the first to end, and in a run in one process
+    neither twin ran beside the module's other tests (#487). A file never fills.
 
     PYSPARK_PYTHON is pinned to this interpreter so the turtle_parquet parse UDF
     finds rdflib (see the e2e conftest note); heap/retention are passed through
@@ -658,26 +665,59 @@ def _start_pipeline_subprocess(work_dir):
         # Without the rate types, like every other .pt built here.
         "--pyg_config", _without_rates(),
     ]
-    return subprocess.Popen(
-        cmd, cwd=str(REPO_ROOT), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    stdout_log, stderr_log = _pipeline_logs(work_dir)
+    stdout_log.parent.mkdir(parents=True, exist_ok=True)
+    # The child gets its own copies of these file descriptors, so closing ours
+    # when the block ends leaves its output going to the files.
+    with open(stdout_log, "wb") as out, open(stderr_log, "wb") as err:
+        return subprocess.Popen(
+            cmd, cwd=str(REPO_ROOT), env=env, stdout=out, stderr=err,
+        )
+
+
+def _pipeline_logs(work_dir):
+    """Where a _start_pipeline_subprocess run's stdout and stderr go.
+
+    Beside the run's work dir, not in it, so the run's own tree holds only what
+    the pipeline wrote.
+    """
+    work_dir = Path(work_dir)
+    return (
+        work_dir.parent / f"{work_dir.name}.stdout.log",
+        work_dir.parent / f"{work_dir.name}.stderr.log",
     )
+
+
+def _log_tail(path, size=3000):
+    """The last `size` bytes of a pipeline run's log, for a failure message."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - size))
+            return f.read().decode(errors="replace")
+    except OSError as exc:
+        return f"(could not read {path}: {exc})"
 
 
 def _finish_pipeline_subprocess(work_dir, proc):
     """Wait for a _start_pipeline_subprocess run and assert it succeeded."""
     import subprocess
 
+    stdout_log, stderr_log = _pipeline_logs(work_dir)
     try:
-        stdout, stderr = proc.communicate(timeout=1200)
+        proc.wait(timeout=1200)
     except subprocess.TimeoutExpired:
         proc.kill()
-        stdout, stderr = proc.communicate()
-        raise AssertionError(f"build_graph subprocess for {work_dir} timed out")
+        proc.wait()
+        raise AssertionError(
+            f"build_graph subprocess for {work_dir} timed out; its output is in "
+            f"{stdout_log} and {stderr_log}"
+        )
     assert proc.returncode == 0, (
-        f"build_graph subprocess for {work_dir} failed\n"
-        f"STDOUT tail:\n{stdout[-3000:]}\n"
-        f"STDERR tail:\n{stderr[-3000:]}"
+        f"build_graph subprocess for {work_dir} failed; its output is in "
+        f"{stdout_log} and {stderr_log}\n"
+        f"STDOUT tail:\n{_log_tail(stdout_log)}\n"
+        f"STDERR tail:\n{_log_tail(stderr_log)}"
     )
 
 
@@ -2685,17 +2725,27 @@ def _twin_runs_sequential():
     return os.environ.get("TWIN_RUNS_SEQUENTIAL", "") == "1"
 
 
+def _on_xdist_worker(config):
+    """Whether this pytest process is a pytest-xdist worker.
+
+    xdist gives every worker's config a ``workerinput``. Its
+    PYTEST_XDIST_WORKER environment variable is not used here: every process a
+    worker starts inherits it, a pytest started inside a worker included.
+    """
+    return hasattr(config, "workerinput")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def _twin_runs_launcher(request, tmp_path_factory):
     """Start the twin pipeline runs *before* the other e2e tests in this module.
 
-    The twin runs are external subprocesses, so while they execute this pytest
-    process is only blocked in ``communicate()`` — time the rest of the module's
-    tests can use. Launching here (module setup, before the first test) instead
-    of lazily inside ``twin_runs`` overlaps the ~64s of subprocess time with the
-    ~98s of in-session tests that run ahead of the reproducibility tests, rather
-    than adding the two costs. ``twin_runs`` then joins whatever is already
-    running.
+    The twin runs are external subprocesses, so while they run this pytest
+    process is free to run the rest of the module's tests. Launching here
+    (module setup, before the first test) instead of lazily inside ``twin_runs``
+    overlaps the twin runs with the in-session tests that run ahead of the
+    reproducibility tests, rather than adding the two costs. ``twin_runs`` then
+    joins whatever is already running. That works only because their output goes
+    to files: see _start_pipeline_subprocess.
 
     Only launches when a selected test actually needs ``twin_runs`` — a filtered
     run (e.g. ``-k full_turtle_parquet``) must not pay for two pipeline runs it
@@ -2705,19 +2755,33 @@ def _twin_runs_launcher(request, tmp_path_factory):
     Peak memory during the overlap is the suite's SparkSession plus two 2g
     driver JVMs. That is the trade for the wall-clock; see
     ``_twin_runs_sequential`` for the way out.
+
+    Nothing is launched here on a pytest-xdist worker either. Every worker
+    collects the whole suite, so ``request.session.items`` names the twin tests
+    on every worker, including the ones that never run them, and this fixture
+    runs on every worker that runs any test from this module: launching here
+    would start a pair on each of them. The twin tests share one xdist group
+    (tests/e2e/conftest.py), so under ``--dist loadgroup`` they all run on one
+    worker, and ``twin_runs`` starts the pair there when it is first asked for.
+    The early start buys nothing there anyway: the other workers are what run
+    beside the pair.
     """
     wanted = any(
         "twin_runs" in getattr(item, "fixturenames", ())
         for item in request.session.items
     )
-    if not wanted or _twin_runs_sequential():
+    if not wanted or _twin_runs_sequential() or _on_xdist_worker(request.config):
         yield None
         return
 
     base = tmp_path_factory.mktemp("reproducibility")
     run1, run2 = base / "run1", base / "run2"
-    running = [(wd, _start_pipeline_subprocess(wd)) for wd in (run1, run2)]
+    running = []
     try:
+        # Started one by one inside the try, so a second start that fails
+        # still has the first run stopped below.
+        for wd in (run1, run2):
+            running.append((wd, _start_pipeline_subprocess(wd)))
         yield running
     finally:
         # A test may have failed before joining; never leak a live JVM.
@@ -2733,23 +2797,38 @@ def twin_runs(tmp_path_factory, _twin_runs_launcher):
     Determinism is an integration property no unit test can cover: it only emerges
     when every construction module composes over the real pipeline. Each run is
     isolated in its own process (see _start_pipeline_subprocess) and the two are
-    launched concurrently — overlapping the independent runs ~halves the twin-run
-    wall-clock. The pair is module-scoped so the expensive twin runs execute
+    launched concurrently, so the two independent runs overlap. The pair is
+    module-scoped so the expensive twin runs execute
     exactly once and are shared by every reproducibility test below.
 
     The runs are normally started early by ``_twin_runs_launcher`` and merely
-    joined here. Under ``TWIN_RUNS_SEQUENTIAL=1`` there is nothing pre-launched,
-    so this runs them itself, strictly one at a time.
+    joined here. When nothing was launched early, this runs them itself: strictly
+    one at a time under ``TWIN_RUNS_SEQUENTIAL=1``, and side by side, as the
+    launcher would have, on a pytest-xdist worker.
     """
-    if _twin_runs_launcher is None:
-        base = tmp_path_factory.mktemp("reproducibility")
-        run1, run2 = base / "run1", base / "run2"
-        for wd in (run1, run2):
-            _finish_pipeline_subprocess(wd, _start_pipeline_subprocess(wd))
-    else:
+    if _twin_runs_launcher is not None:
         (run1, _), (run2, _) = _twin_runs_launcher
         for wd, proc in _twin_runs_launcher:
             _finish_pipeline_subprocess(wd, proc)
+    else:
+        base = tmp_path_factory.mktemp("reproducibility")
+        run1, run2 = base / "run1", base / "run2"
+        if _twin_runs_sequential():
+            for wd in (run1, run2):
+                _finish_pipeline_subprocess(wd, _start_pipeline_subprocess(wd))
+        else:
+            running = []
+            try:
+                for wd in (run1, run2):
+                    running.append((wd, _start_pipeline_subprocess(wd)))
+                for wd, proc in running:
+                    _finish_pipeline_subprocess(wd, proc)
+            finally:
+                # No launcher owns these, so if a run failed to start or to
+                # finish, stop the other here rather than leave its JVM running.
+                for _, proc in running:
+                    if proc.poll() is None:
+                        proc.kill()
 
     d1 = _load_hetero(next(run1.rglob("hetero_data.pt")))
     d2 = _load_hetero(next(run2.rglob("hetero_data.pt")))
