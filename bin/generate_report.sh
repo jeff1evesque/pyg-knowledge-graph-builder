@@ -44,6 +44,13 @@
 # 44 GiB. Where memory is short, OVERLAP_LEGS=0 PYTEST_WORKERS=12 was the fastest
 # way to run them in turn.
 #
+# After those runs, the e2e reproducibility twins' output moved from pipes to
+# files (tests/e2e/test_pipeline_smoke.py). Before, the second twin stopped on
+# its full pipe until the first had ended. In the report itself, suites 1 and 2
+# then took 466 s side by side, against 473 s before, and suite 1 now ends last.
+# Suite 3 runs in one process, so its twins now run beside the module's other
+# tests: it took 724 s, against 906 s.
+#
 # Suite 3 starts only once suites 1 and 2 have both finished, and suite 4 starts
 # after suite 3. Suite 3 waits because its RAPIDS pool is sized from the memory
 # that is free when it starts: where the GPU shares system memory, suites 1 and 2
@@ -85,7 +92,10 @@
 #                  JVMs, with 2g each. Alone, suite 2 took 800 s in one process,
 #                  515 s at 2 workers with --dist loadfile, and with loadgroup
 #                  365 s at 3, 386 s at 4 and 304 s at 7, using 12, 19, 20, 29
-#                  and 44 GiB (#487). At 7 the twins' worker sets the time.
+#                  and 44 GiB (#487). At 7, the twins' worker set the time while
+#                  their output went to pipes. With it in files, 7 workers took
+#                  276 s, and the slowest worker is the one that runs the
+#                  node-filter test, which builds two runs.
 #   OVERLAP_LEGS   1 (default) runs suites 1 and 2 side by side; 0 runs suite 1 to
 #                  its end before suite 2 starts. On a host short of memory, also
 #                  lower PYTEST_WORKERS and E2E_WORKERS. PYTEST_WORKERS=8
